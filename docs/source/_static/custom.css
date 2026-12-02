@@ -199,3 +199,8 @@ img:not(header img, nav img, .sidebar img, #left-sidebar img) {
     margin-top: 1.5rem !important;
     margin-bottom: 1.5rem !important;
 }
+
+/* Per-page reference lists: hide the back-reference list "(1,2)" so that all entries are aligned */
+aside.footnote > span.backrefs {
+    display: none;
+}
