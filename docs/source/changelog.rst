@@ -9,6 +9,11 @@ Unreleased
 * **Sound radiation (experimental)**: New module :mod:`rolland.radiation` with :class:`~rolland.radiation.SimplifiedMonopoleRadiation`. The radiated sound pressure is computed from a full ``Deflection`` wavefield using a monopole model on a GMSH surface mesh of the rail, with optional ground reflection (image source method). Results are available as amplitude spectrum, spectral density and time signal, optionally A-weighted (IEC 61672-1, default), and can be exported as calibrated WAV file (0 dBFS = 20 Pa). Adds ``gmsh``, ``librosa`` and ``soundfile`` as dependencies.
 * New example: :doc:`Sound Radiation of a Vertically Excited Rail </examples/radiation/vertical_impulse_radiation>`.
 
+**Documentation**
+
+* **User guide restructured**: New :doc:`overview </user_guide/overview>`, a separate chapter for running the simulation, advanced topics (spatially varying tracks, moving excitation, validation against reference models, sound radiation) and background pages (rail model and damping, CFS-PML, discretization). Each step of the workflow states the default values and the available options.
+* References of the user guide are now given per page; many sources of :cite:t:`mantel2026timedomain` were added to the literature list.
+
 v26.11
 ------
 
