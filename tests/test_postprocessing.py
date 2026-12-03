@@ -9,7 +9,13 @@ from rolland import ContPad, ContSlabSingleRailTrack, DiscrPad, SimplePeriodicSl
 from rolland.database.rail.db_rail import rail_60E1
 from rolland.methods import EBBCont1L, TSBDiscr1L
 from rolland.methods.semi_analytical import TBCont1LKosto
-from rolland.postprocessing import DB_CONVERSION_FACTOR, TrackDecayRate, TrackResponse, compute_frf
+from rolland.postprocessing import (
+    DB_CONVERSION_FACTOR,
+    TrackDecayRate,
+    TrackResponse,
+    compute_frf,
+    fractional_octave_bands,
+)
 
 # TDR measurement positions relative to the excitation [m]
 # (continuous tracks and discrete tracks with a regular sleeper spacing of 0.6 m)
@@ -17,6 +23,53 @@ X_TDR = np.array(
     [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 4.5, 5.5,
      6.5, 7.5, 8.5, 10.5, 12.5, 16.5, 20.5, 24.5, 30.5, 36.5, 42.5, 48.5, 54.5, 66.5],
 ) * 0.6 - 0.3
+
+
+class TestFractionalOctaveBands:
+    """Standardized (IEC 61260-1, base ten) fractional-octave bands."""
+
+    def test_third_octave_centres(self):
+        """The centres are the standard 1/3-octave series for any frequency resolution."""
+        for df in (1.0, 10.0):
+            freq = np.arange(0.0, 5000.0, df)
+            centres, masks = fractional_octave_bands(freq, 3)
+            nominal = np.array(
+                [100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000],
+            )
+            sel = centres[(centres > 90) & (centres < 4500)]
+            np.testing.assert_allclose(sel, nominal, rtol=0.013)  # exact vs. nominal values
+            assert len(masks) == centres.size
+
+    def test_reference_band_is_1000_hz(self):
+        """1000 Hz is an exact centre frequency."""
+        centres, _ = fractional_octave_bands(np.arange(1.0, 3000.0), 3)
+        assert np.min(np.abs(centres - 1000.0)) < 1e-9
+
+    def test_octave_bands(self):
+        """Octave bands have centres 125, 250, 500, ... Hz."""
+        centres, _ = fractional_octave_bands(np.arange(1.0, 5000.0), 1)
+        sel = centres[(centres > 100) & (centres < 4500)]
+        np.testing.assert_allclose(sel, [125, 250, 500, 1000, 2000, 4000], rtol=0.01)
+
+    def test_lines_in_one_band_only(self):
+        """Every line belongs to at most one band and edges are f_c * 10^(+-0.05)."""
+        freq = np.arange(10.0, 3000.0, 10.0)
+        centres, masks = fractional_octave_bands(freq, 3)
+        assert np.all(np.sum(masks, axis=0) == 1)
+        for f_c, mask in zip(centres, masks, strict=True):
+            assert freq[mask].min() >= f_c * 10 ** -0.05
+            assert freq[mask].max() < f_c * 10 ** 0.05
+
+    def test_track_response_uses_standard_bands(self):
+        """TrackResponse reports the exact standard centre frequencies."""
+        resp = TrackResponse(result=DummyAnalyticalResult())
+        resp.freq = np.arange(10.0, 3000.0, 10.0)
+        resp.mobility = np.ones_like(resp.freq)
+        centres, values = resp.to_octave_bands(3)
+        assert centres is not None
+        assert values is not None
+        np.testing.assert_allclose(values, 1.0)
+        assert np.min(np.abs(centres - 1000.0)) < 1e-9
 
 
 class DummyExcit:

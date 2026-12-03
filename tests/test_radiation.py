@@ -111,7 +111,7 @@ def test_lazy_import_from_package():
 def test_unknown_package_attribute():
     """Unknown attributes still raise AttributeError."""
     with pytest.raises(AttributeError):
-        _ = rolland.does_not_exist
+        _ = getattr(rolland, 'does_not_exist')  # noqa: B009
 
 
 # --- A-weighting ------------------------------------------------------------------
@@ -298,6 +298,41 @@ def test_ground_reflection():
 
     np.testing.assert_allclose(no_reflection.sp_freq, free.sp_freq, rtol=1e-6)
     assert np.sum(np.abs(rigid.sp_freq) ** 2) > np.sum(np.abs(free.sp_freq) ** 2)
+
+
+# Rail outline with the head on top: z points downward, head top at z = -0.2 m, foot at z = +0.05 m
+HEAD_ON_TOP = [(-0.05, -0.2), (0.05, -0.2), (0.05, 0.05), (-0.05, 0.05)]
+
+
+class AsymmetricRail:
+    """Dummy rail whose head (z < 0) and foot (z > 0) are distinguishable."""
+
+    def __init__(self):
+        self.rl_geo = HEAD_ON_TOP
+
+
+def test_receiver_height_is_upward(monkeypatch):
+    """The receiver z is a height: the rail head (negative outline z) is placed at the top."""
+    recorded = []
+    original = SimplifiedMonopoleRadiation._source_distance  # noqa: SLF001
+
+    def record(self, centres, mp):
+        recorded.append(np.array(centres))
+        return original(self, centres, mp)
+
+    monkeypatch.setattr(SimplifiedMonopoleRadiation, '_source_distance', record)
+    make_radiation(rail=AsymmetricRail(), measurement_point=np.array([X_EXCIT, 3.0, 1.0]))
+
+    z_up = np.concatenate(recorded)[:, 2]
+    assert z_up.max() == pytest.approx(0.2, abs=1e-6)  # head top
+    assert z_up.min() == pytest.approx(-0.05, abs=1e-6)  # foot
+
+
+def test_ground_is_below_rail_foot():
+    """The ground lies ground_distance below the rail foot (not below the rail head)."""
+    model = make_radiation(rail=AsymmetricRail(), ground_distance=0.3)
+    assert model._ground_level() == pytest.approx(-0.05 - 0.3, abs=1e-6)  # noqa: SLF001
+    assert make_radiation(rail=AsymmetricRail())._ground_level() == 0.0  # noqa: SLF001
 
 
 def test_workers_do_not_change_result(rad):

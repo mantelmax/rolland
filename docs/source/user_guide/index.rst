@@ -1,27 +1,55 @@
 User Guide
 ==========
 
-Welcome to the **Rolland** User Guide. This guide is structured to help you understand the core workflow of setting up and running a time-domain simulation.
-
-
+Welcome to the **Rolland** User Guide. It explains what Rolland does, how the building blocks fit together and how to set up, run and evaluate a time-domain simulation of a railway track. Every chapter of the workflow states the **default values** that are assumed and the **options** you can choose.
 
 .. grid:: 1 2 2 3
    :gutter: 3
 
-   .. grid-item-card:: 1. Create a Track
+   .. grid-item-card:: Overview
+      :link: overview
+      :link-type: doc
+
+      What Rolland does, the workflow, the scope of the model and conventions.
+
+   .. grid-item-card:: 1. Build a Track
       :link: create_track
       :link-type: doc
 
-      Learn how to define components (Rails, Pads, Sleepers), assemble a track model, and set up the computational domain with PML boundaries.
+      Define rail, pads, sleepers and ballast, assemble a track model and set up the computational domain with PML boundaries.
 
    .. grid-item-card:: 2. Excite the Track
       :link: excite_track
       :link-type: doc
 
-      Understand how to apply stationary impulses or moving loads, and how to run the time-domain solver.
+      Define a stationary Gaussian impulse or a moving random force at the rail head.
 
-   .. grid-item-card:: 3. Evaluate the Results
+   .. grid-item-card:: 3. Run the Simulation
+      :link: run_simulation
+      :link-type: doc
+
+      Start the time-domain solver, choose where the response is recorded, and set time and step sizes.
+
+   .. grid-item-card:: 4. Evaluate the Results
       :link: evaluate_results
       :link-type: doc
 
-      Discover how to post-process simulation data, calculate Track Decay Rates (TDR), and compute mobilities.
+      Calculate mobility, receptance and accelerance, and the track decay rate (TDR).
+
+   .. grid-item-card:: 5. Advanced Topics
+      :link: advanced/index
+      :link-type: doc
+
+      Spatially varying tracks, moving excitation, validation against reference models and sound radiation.
+
+.. toctree::
+   :hidden:
+   :maxdepth: 2
+
+   overview
+   create_track
+   excite_track
+   run_simulation
+   evaluate_results
+   advanced/index
+   background/index
