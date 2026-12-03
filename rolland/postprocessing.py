@@ -20,6 +20,8 @@ DB_CONVERSION_FACTOR = 4.343
 DEFAULT_PLOT_FREQ_RANGE = (100, 5000)
 EPSILON_FRF = 1e-12
 TOL_POSITION = 1e-6
+OCTAVE_RATIO = 10 ** 0.3  # base-ten octave ratio G of IEC 61260-1 (approximately 2)
+OCTAVE_REF_FREQ = 1000.0  # reference frequency of the band series [Hz]
 
 
 class SimulationResult(Protocol):
@@ -52,6 +54,48 @@ class AnalyticalResult(SimulationResult, Protocol):
 
     mobility: ndarray
     f: ndarray
+
+
+def fractional_octave_bands(freq: ndarray, fraction: int = 3) -> tuple[ndarray, list[ndarray]]:
+    r"""Assign frequency lines to standardized fractional-octave bands (IEC 61260-1, base ten).
+
+    The exact centre frequencies are :math:`f_c = 1000\,\mathrm{Hz} \cdot G^{k/b}` with
+    :math:`G = 10^{3/10}`, the band fraction :math:`1/b` and an integer :math:`k`; the band edges are
+    :math:`f_c G^{\pm 1/(2b)}`. For 1/3-octave bands, the centres are 100, 125, 160, ... Hz
+    (up to the usual rounding to nominal values). A line belongs to a band if
+    :math:`f_\mathrm{lower} \le f < f_\mathrm{upper}`. Bands without any frequency line are omitted.
+
+    Parameters
+    ----------
+    freq : ndarray
+        Frequency lines :math:`[Hz]`.
+    fraction : int, default 3
+        Bands per octave (1 for octave, 3 for 1/3-octave bands).
+
+    Returns
+    -------
+    tuple[ndarray, list[ndarray]]
+        Exact centre frequencies :math:`[Hz]` and one boolean mask over ``freq`` per band.
+    """
+    freq = np.asarray(freq, dtype=float)
+    positive = freq[freq > 0]
+    if positive.size == 0:
+        return np.array([]), []
+
+    # Band index k of the bands containing the lowest and highest line (with one band of margin)
+    to_index = fraction / np.log10(OCTAVE_RATIO)
+    k_lo = int(np.floor(np.log10(positive.min() / OCTAVE_REF_FREQ) * to_index)) - 1
+    k_hi = int(np.ceil(np.log10(positive.max() / OCTAVE_REF_FREQ) * to_index)) + 1
+
+    centres, masks = [], []
+    half_band = OCTAVE_RATIO ** (1.0 / (2.0 * fraction))
+    for k in range(k_lo, k_hi + 1):
+        f_c = OCTAVE_REF_FREQ * OCTAVE_RATIO ** (k / fraction)
+        mask = (freq >= f_c / half_band) & (freq < f_c * half_band)
+        if np.any(mask):
+            centres.append(f_c)
+            masks.append(mask)
+    return np.array(centres), masks
 
 
 def compute_frf(signal: ndarray, excitation: ndarray, dt: float) -> tuple[ndarray, ndarray, ndarray, ndarray]:
@@ -346,32 +390,24 @@ class TrackResponse(PostProcessing):
         )
 
     def to_octave_bands(self, fraction=3, quantity='mobility'):
-        """Convert narrow-band quantity to fractional octave bands."""
+        """Convert a narrow-band quantity to standardized fractional-octave bands.
+
+        The bands follow IEC 61260-1 (base ten, see :func:`fractional_octave_bands`). The value of a
+        band is the root mean square of the magnitudes of all frequency lines inside the band.
+
+        Returns
+        -------
+        tuple[ndarray, ndarray]
+            Exact band centre frequencies :math:`[Hz]` and the band values.
+        """
         y = getattr(self, quantity, None)
         if self.freq is None or y is None:
             return None, None
 
         y = np.abs(y) if np.iscomplexobj(y) else y
-        f_min, f_max = self.freq[self.freq > 0].min(), self.freq.max()
-        if f_min == f_max:
-            return self.freq, y
-
-        bands = []
-        band_y = []
-
-        f = f_min
-        factor = 2 ** (1.0 / (2.0 * fraction))
-
-        while f < f_max:
-            f_lower = f / factor
-            f_upper = f * factor
-            mask = (self.freq >= f_lower) & (self.freq < f_upper)
-            if np.any(mask):
-                bands.append(f)
-                band_y.append(np.sqrt(np.mean(np.abs(y[mask]) ** 2)))
-            f = f * (2 ** (1.0 / fraction))
-
-        return np.array(bands), np.array(band_y)
+        centres, masks = fractional_octave_bands(self.freq, fraction)
+        band_y = [np.sqrt(np.mean(np.abs(y[mask]) ** 2)) for mask in masks]
+        return centres, np.array(band_y)
 
     def _abstract(self) -> None:
         pass
@@ -428,8 +464,9 @@ class TrackDecayRate(PostProcessing):
     results : SimulationResult, optional
         Alias for `result`, provided for backwards compatibility.
     octave_fraction : int or None, default 3
-        Fraction for octave band averaging (e.g., 3 for 1/3-octave bands).
-        If None, calculates narrowband TDR.
+        Fraction for octave band averaging (e.g., 3 for 1/3-octave bands). The bands are the
+        standardized base-ten bands of IEC 61260-1 (see :func:`fractional_octave_bands`);
+        ``freq`` then holds their exact centre frequencies. If None, calculates narrowband TDR.
     f_min : float, default 0.0
         Minimum frequency for the resulting TDR spectrum :math:`[Hz]`.
     f_max : float, optional
@@ -764,24 +801,9 @@ class TrackDecayRate(PostProcessing):
         dx_n = self._interval_weights(self.x_tdr)
 
         if fraction is not None:
-            f_min, f_max = freq[freq > 0].min(), freq.max()
-            bands = []
-            band_mob_list = []
+            bands, masks = fractional_octave_bands(freq, fraction)
+            band_mob_list = [np.sqrt(np.mean(np.abs(mob[:, mask]) ** 2, axis=1)) for mask in masks]
 
-            f = f_min
-            factor = 2 ** (1.0 / (2.0 * fraction))
-
-            while f < f_max:
-                f_lower = f / factor
-                f_upper = f * factor
-                mask = (freq >= f_lower) & (freq < f_upper)
-                if np.any(mask):
-                    bands.append(f)
-                    band_rms = np.sqrt(np.mean(np.abs(mob[:, mask]) ** 2, axis=1))
-                    band_mob_list.append(band_rms)
-                f = f * (2 ** (1.0 / fraction))
-
-            band_freq = np.array(bands)
             band_mob = np.column_stack(band_mob_list) if band_mob_list else np.empty((len(self.x_tdr), 0))
 
             if band_mob.shape[1] > 0:
@@ -791,7 +813,7 @@ class TrackDecayRate(PostProcessing):
             else:
                 self.tdr = np.array([])
 
-            self.freq = band_freq
+            self.freq = bands
         else:
             mob_mag = np.abs(mob)
             ratio_sq = (mob_mag / mob_mag[0, :]) ** 2
