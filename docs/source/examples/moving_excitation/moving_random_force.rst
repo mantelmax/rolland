@@ -6,7 +6,7 @@ This example demonstrates how to set up a simulation with a moving random force 
 and evaluate the moving receptance spectrum using the Rolland library.
 
 
-.. note:: To avoid initial transient effects from the moving excitation startup, a portion of the initial time series (e.g. 30%) is skipped during postprocessing.
+.. note:: To avoid initial transient effects from the moving excitation startup, the force ramp (the first 40% of the time series) is skipped during postprocessing.
 
 
 .. code-block:: python
@@ -80,8 +80,8 @@ and evaluate the moving receptance spectrum using the Rolland library.
 
     # 4. POSTPROCESSING & VISUALIZATION -------------------------------------------
     # 4.1 Remove transient phase from simulation arrays
-    # Skip initial 30% of time steps to exclude transient effects
-    skip = int(0.3 * discr.nt)
+    # Skip the first 40% of the time steps (force ramp) to exclude transient effects
+    skip = int(0.4 * discr.nt)
     defl.u_z_obs = defl.u_z_obs[skip:]
     exc.force_z = exc.force_z[skip:]
 
