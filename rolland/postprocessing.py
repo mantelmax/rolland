@@ -60,8 +60,8 @@ def fractional_octave_bands(freq: ndarray, fraction: int = 3) -> tuple[ndarray, 
     r"""Assign frequency lines to standardized fractional-octave bands (IEC 61260-1, base ten).
 
     The exact centre frequencies are :math:`f_c = 1000\,\mathrm{Hz} \cdot G^{k/b}` with
-    :math:`G = 10^{3/10}`, the band fraction :math:`1/b` and an integer :math:`k`; the band edges are
-    :math:`f_c G^{\pm 1/(2b)}`. For 1/3-octave bands, the centres are 100, 125, 160, ... Hz
+    :math:`G = 10^{3/10}`, the band fraction :math:`1/b` and an integer :math:`k`; the band edges
+    are :math:`f_c G^{\pm 1/(2b)}`. For 1/3-octave bands, the centres are 100, 125, 160, ... Hz
     (up to the usual rounding to nominal values). A line belongs to a band if
     :math:`f_\mathrm{lower} \le f < f_\mathrm{upper}`. Bands without any frequency line are omitted.
 
