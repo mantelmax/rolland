@@ -159,7 +159,8 @@ class Radiation(ABC):
         Parameters
         ----------
         measurement_point : numpy.ndarray, optional
-            Coordinates :math:`[x, y, z]` of a point to display :math:`[m]`.
+            Coordinates :math:`[x, y, z]` of a point to display :math:`[m]`
+            (``z`` is the height above the rail centroid, positive upwards).
             Defaults to the model's measurement point, if available.
         """
         if measurement_point is None:
@@ -173,8 +174,9 @@ class Radiation(ABC):
 
             contour = self._interpolate_contour_2d(np.asarray(self.rail.rl_geo), self.num_pts)
             x_start = self._x_mid - self.mesh_length / 2
+            # The rail outline uses z downward; the receiver z points upward
             self._build_gmsh_geometry(
-                np.c_[np.full(contour.shape[0], x_start), contour],
+                np.c_[np.full(contour.shape[0], x_start), contour[:, 0], -contour[:, 1]],
                 self.mesh_size,
                 self.mesh_length,
             )
@@ -360,12 +362,21 @@ class SimplifiedMonopoleRadiation(Radiation):
        against measurements or reference models (e.g. BEM). Near-field terms
        are neglected, i.e. the model assumes :math:`kr \gg 1` and receiver
        distances that are large compared to the rail cross-section. It requires
-       the optional dependencies ``pip install rolland[radiation]``.
+       ``gmsh``, ``librosa`` and ``soundfile``, which are installed with Rolland.
+
+    .. note:: **Coordinate system of the receiver.** ``measurement_point`` and the
+       ground refer to the track axes ``x`` (along the track, as in the
+       :class:`~rolland.deflection.Deflection`) and ``y`` (lateral), but ``z`` is the
+       **height above the rail centroid, positive upwards**. This is opposite to the
+       downward ``z`` of the rail model, which is used for the rail outline and the
+       deflections. The rail is therefore placed upright, with its head at the
+       positive and its foot at the negative height.
 
     Attributes
     ----------
     measurement_point : ndarray
-        Coordinates :math:`[x, y, z]` of the receiver :math:`[m]`.
+        Coordinates :math:`[x, y, z]` of the receiver :math:`[m]`. ``z`` is the height
+        above the rail centroid, positive upwards.
     speed_of_sound : float, default=343.0
         Speed of sound in air :math:`[m/s]`.
     air_density : float, default=1.2041
@@ -373,7 +384,7 @@ class SimplifiedMonopoleRadiation(Radiation):
     spatial_window : float, default=5.0
         Half-width of the evaluated track section around ``x_centre`` :math:`[m]`.
     ground_distance : float, optional
-        Distance between the lowest rail point and a reflecting ground
+        Distance between the lowest rail point (the rail foot) and a reflecting ground
         :math:`[m]`. No ground reflection if None.
     reflection_coefficient : float, default=1.0
         Ground reflection coefficient (1.0 = acoustically rigid) :math:`[-]`.
@@ -452,9 +463,7 @@ class SimplifiedMonopoleRadiation(Radiation):
         shifted_centre = self.base_centre.astype(np.float32, copy=True)
         shifted_centre[:, 0] += self._x_mid - self.mesh_length / 2
 
-        z_ground = 0.0
-        if self.ground_distance is not None:
-            z_ground = np.min(self.triangle_coords[:, 2]) - self.ground_distance
+        z_ground = self._ground_level()
 
         n_mesh = len(shifted_centre)
         mp = self.measurement_point.astype(np.float32)
@@ -473,12 +482,14 @@ class SimplifiedMonopoleRadiation(Radiation):
                 interp_vphi,
             )
 
-            p_chunk = self._calc_pressure_freq(v_norm, self._source_distance(centres, mp), areas)
+            # Receiver and ground use z upward, the rail mesh z downward
+            centres_up = centres * np.array([1.0, 1.0, -1.0], dtype=np.float32)
+            p_chunk = self._calc_pressure_freq(v_norm, self._source_distance(centres_up, mp), areas)
 
             # Image source for the ground reflection
             if self.ground_distance is not None:
-                centres_mirrored = centres.copy()
-                centres_mirrored[:, 2] = 2.0 * z_ground - centres[:, 2]
+                centres_mirrored = centres_up.copy()
+                centres_mirrored[:, 2] = 2.0 * z_ground - centres_up[:, 2]
                 p_chunk += self.reflection_coefficient * self._calc_pressure_freq(
                     v_norm,
                     self._source_distance(centres_mirrored, mp),
@@ -649,6 +660,16 @@ class SimplifiedMonopoleRadiation(Radiation):
             for name in ('u_y_obs', 'u_z_obs', 'phi_x_obs')
         )
         return u_y, u_z, phi_x, x_axis[mask]
+
+    def _ground_level(self) -> float:
+        """Height of the reflecting ground above the rail centroid (z upward) :math:`[m]`.
+
+        The ground lies ``ground_distance`` below the lowest rail point, i.e. the rail foot,
+        which has the largest z of the (downward) rail outline. Without a ground, 0.0 is returned.
+        """
+        if self.ground_distance is None:
+            return 0.0
+        return float(-np.max(self.triangle_coords[:, 2]) - self.ground_distance)
 
     def _source_distance(self, centres: ndarray, mp: ndarray) -> ndarray:
         """Distance between source centres and measurement point :math:`[m]`."""
