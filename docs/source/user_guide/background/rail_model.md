@@ -40,7 +40,7 @@ which equals the hysteretic damping *at the reference frequency* $\omega_\mathrm
 * lateral bending and torsion are strongly coupled and each coefficient damps both waves. To avoid over-damping the torsion, its coefficient uses the cut-on of the lateral wave and vice versa,
 * ballast coefficients use the ballast stiffness and the resonances of the corresponding degrees of freedom.
 
-Scaling all reference frequencies by $\pm 20\,\%$ changes the height of the peaks, but not the qualitative behavior {footcite:p}`mantel2026timedomain`. Differences to hysteretic reference models are shown in {doc}`../advanced/validation`. Instead of loss factors, viscous coefficients can be given directly (`dp_*`, `db_*`); the rail always uses `dr` of the profile.
+Scaling all reference frequencies by $\pm 20\,\%$ changes the height of the peaks, but not the qualitative behavior {footcite:p}`mantel2026timedomain`. Differences to hysteretic reference models are shown in {doc}`../advanced/validation`. Instead of loss factors, viscous coefficients can be given directly (`dp_*`, `db_*`); the rail always uses `dr` of the profile. Its loss factor `etar` is only used by the hysteretic reference models.
 
 ```{footbibliography}
 ```
