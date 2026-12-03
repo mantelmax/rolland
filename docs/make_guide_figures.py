@@ -175,11 +175,13 @@ def make_pml_effect() -> None:
     """Compare point mobilities with and without PML for mid-track and boundary excitation."""
     from rolland import (
         CFSPML,
+        Ballast,
+        ContBallastedSingleRailTrack,
         ContPad,
-        ContSlabSingleRailTrack,
         Deflection,
         DomSetup,
         GaussianImpulse,
+        Slab,
         TrackResponse,
     )
     from rolland.database.rail.db_rail import rail_60E1
@@ -195,18 +197,49 @@ def make_pml_effect() -> None:
         etap_r=0.2,
         wdthp=0.15,
     )
-    # The slab is rigid in a continuous slab track, so no slab component is required
-    track = ContSlabSingleRailTrack(rail=rail_60E1, pad=pad, l_track=60, z_f=0.081, y_f=0.0)
+    # Two-layer superstructure: continuous slab (sleepers per metre) on a continuous ballast
+    length, width, height, rho = 2.5, 0.245, 0.185, 2648  # concrete sleeper
+    mass = rho * length * width * height
+    slab = Slab(
+        ms=mass / bay_len,
+        rhos=rho,
+        Is_x=(length**2 + height**2) * mass / 12 / rho / bay_len,
+        Is_y=(height**2 + width**2) * mass / 12 / rho / bay_len,
+        Is_z=(length**2 + width**2) * mass / 12 / rho / bay_len,
+        lengs=length,
+        equ_wdths=width,
+        heights=height,
+        z_st=-height / 2,
+        z_sb=height / 2,
+    )
+    ballast = Ballast(
+        sb_z=120e6 / bay_len,
+        sb_y=120e6 / bay_len,
+        sb_x=120e6 / bay_len,
+        etab_z=1,
+        etab_y=2,
+        etab_x=2,
+        etab_r=2,
+    )
+    track = ContBallastedSingleRailTrack(
+        rail=rail_60E1,
+        pad=pad,
+        slab=slab,
+        ballast=ballast,
+        l_track=60,
+        z_f=0.081,
+        y_f=0.0,
+    )
 
     cases = {
         'PML, excitation at track center': (CFSPML(), 30.0),
         'PML, excitation at start of boundary domain': (CFSPML(), 10.0),
-        'no PML (a = 0), excitation at track center': (CFSPML(a=0.0), 30.0),
+        'no PML (a = 0), excitation at start of boundary domain': (CFSPML(a=0.0), 10.0),
     }
     styles = {
         'PML, excitation at track center': {'color': 'k', 'lw': 2.0},
         'PML, excitation at start of boundary domain': {'color': 'tab:red', 'lw': 1.4, 'ls': '--'},
-        'no PML (a = 0), excitation at track center': {'color': 'tab:blue', 'lw': 0.7},
+        'no PML (a = 0), excitation at start of boundary domain': {'color': 'tab:blue', 'lw': 0.7},
     }
 
     fig, axes = plt.subplots(2, 1, figsize=(9, 8), sharex=True)
@@ -234,29 +267,50 @@ def make_radiation_sketch() -> None:
     """Sketch of the monopole model: rail surface sources, receiver, ground and image source."""
     from rolland.database.rail.db_rail import rail_60E1
 
+    # rail outline in the Rolland convention: origin at the rail centroid, y to the left, z downward
     geo = np.asarray(rail_60E1.rl_geo, dtype=float)
-    y_rail, z_rail = geo[:, 0], -geo[:, 1]  # sketch z axis points upwards
-    z_rail = z_rail - z_rail.min()
+    y_rail, z_rail = geo[:, 0], geo[:, 1]
+    height = -z_rail  # height above the rail centroid, z upward (used in the right panel)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.4), gridspec_kw={'width_ratios': [1, 2.2]})
 
     # left: rail outline with surface elements and outward normals
     ax1.fill(y_rail, z_rail, color='#c8ccd8', ec='k', lw=1.2, zorder=2)
     idx = np.arange(0, len(y_rail), 40)
-    cy, cz = y_rail.mean(), z_rail.mean()
-    ny, nz = y_rail[idx] - cy, z_rail[idx] - cz
+    # outward normal = tangent (from neighbouring outline points) rotated by 90 degrees
+    step = 3
+    ty = np.roll(y_rail, -step) - np.roll(y_rail, step)
+    tz = np.roll(z_rail, -step) - np.roll(z_rail, step)
+    area = 0.5 * np.sum(y_rail * np.roll(z_rail, -1) - np.roll(y_rail, -1) * z_rail)  # > 0: counter-clockwise
+    sign = 1.0 if area > 0 else -1.0
+    ny, nz = sign * tz[idx], -sign * ty[idx]
     norm = np.hypot(ny, nz)
     ax1.scatter(y_rail[idx], z_rail[idx], s=14, color='tab:blue', zorder=3)
-    ax1.quiver(y_rail[idx], z_rail[idx], ny / norm, nz / norm, color='tab:blue', width=0.004, scale=18, zorder=3)
+    ax1.quiver(
+        y_rail[idx],
+        z_rail[idx],
+        ny / norm,
+        nz / norm,
+        angles='xy',
+        scale_units='xy',
+        scale=90,
+        color='tab:blue',
+        width=0.004,
+        zorder=3,  # arrows in data units
+    )
+    ax1.plot(0, 0, 'x', color='k', ms=9, mew=1.5, zorder=4)
+    ax1.annotate('centroid', (0, 0), xytext=(-0.012, 0.012), fontsize=8.5, zorder=4)
     ax1.set_aspect('equal')
+    ax1.invert_xaxis()  # y points to the left
+    ax1.invert_yaxis()  # z points downward
     ax1.set_title('Rail surface mesh (cross-section)')
     ax1.set_xlabel('y [m]')
-    ax1.set_ylabel('height [m]')
+    ax1.set_ylabel('z [m]')
 
     # right: propagation paths
     ground_distance = 0.1  # distance between the lowest rail point and the ground (ground_distance)
-    z_ground = -ground_distance
+    z_ground = float(height.min()) - ground_distance  # the ground lies below the rail foot
     recv = np.array([7.5, 1.2])
-    src = np.array([0.0, float(z_rail.mean())])
+    src = np.array([0.0, float(height.mean())])
     img = np.array([0.0, 2 * z_ground - src[1]])
     ax2.axhline(z_ground, color='saddlebrown', lw=3, label='reflecting ground (optional)')
     ax2.fill_between([-1.0, 9], z_ground - 0.3, z_ground, color='#b89a7a', alpha=0.5, zorder=0)
@@ -268,7 +322,7 @@ def make_radiation_sketch() -> None:
     ax2.set_xlim(-1.0, 9)
     ax2.set_ylim(-0.6, 1.6)
     ax2.set_xlabel('lateral distance [m]')
-    ax2.set_ylabel('height [m]')
+    ax2.set_ylabel('height above rail centroid [m]')
     ax2.set_title('Propagation to the receiver')
     ax2.legend(loc='upper left', fontsize=8.5)
     fig.tight_layout()
