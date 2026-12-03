@@ -6,11 +6,11 @@ Welcome to the **Rolland** User Guide. It explains what Rolland does, how the bu
 .. grid:: 1 2 2 3
    :gutter: 3
 
-   .. grid-item-card:: 0. Overview
+   .. grid-item-card:: Overview
       :link: overview
       :link-type: doc
 
-      What Rolland does, the workflow, the scope of the model, conventions and all defaults at a glance.
+      What Rolland does, the workflow, the scope of the model and conventions.
 
    .. grid-item-card:: 1. Build a Track
       :link: create_track
