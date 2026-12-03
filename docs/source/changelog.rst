@@ -15,6 +15,7 @@ Unreleased
 
 **Bug Fixes**
 
+* **RandomForce amplitude**: The injection factors of the moving force were summed over all grid nodes, so the response was about ``-n_x`` times (about 1190 times, with reversed sign) that of a ``GaussianImpulse`` with the same force. The factors are now evaluated at the injection node and the signs agree with ``GaussianImpulse``. Absolute levels of moving-force results (e.g. the moving receptance) therefore decrease by about 61 dB; the spectral shape is unchanged.
 * **Radiation coordinates**: The ``z`` coordinate of ``measurement_point`` is now consistently the height above the rail centroid (positive upwards). The rail is placed upright and the optional ground lies ``ground_distance`` below the rail foot. Before, the rail outline (``z`` downward) was used upside down and the ground was placed relative to the rail head. Results without ground change only marginally for distant receivers.
 
 **Documentation**
