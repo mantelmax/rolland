@@ -9,9 +9,18 @@ Unreleased
 * **Sound radiation (experimental)**: New module :mod:`rolland.radiation` with :class:`~rolland.radiation.SimplifiedMonopoleRadiation`. The radiated sound pressure is computed from a full ``Deflection`` wavefield using a monopole model on a GMSH surface mesh of the rail, with optional ground reflection (image source method). Results are available as amplitude spectrum, spectral density and time signal, optionally A-weighted (IEC 61672-1, default), and can be exported as calibrated WAV file (0 dBFS = 20 Pa). Adds ``gmsh``, ``librosa`` and ``soundfile`` as dependencies.
 * New example: :doc:`Sound Radiation of a Vertically Excited Rail </examples/radiation/vertical_impulse_radiation>`.
 
+**Changes**
+
+* **Standardized fractional-octave bands**: ``TrackDecayRate`` (``octave_fraction``) and ``TrackResponse.to_octave_bands`` / ``show(octave_fraction=...)`` now use the base-ten bands of IEC 61260-1 with the exact centre frequencies 1000 Hz * 10^(k/10) (new function :func:`~rolland.postprocessing.fractional_octave_bands`). Before, the bands started at the lowest frequency line, so their position depended on the simulation time. TDR and band spectra therefore change slightly.
+
+**Bug Fixes**
+
+* **Radiation coordinates**: The ``z`` coordinate of ``measurement_point`` is now consistently the height above the rail centroid (positive upwards). The rail is placed upright and the optional ground lies ``ground_distance`` below the rail foot. Before, the rail outline (``z`` downward) was used upside down and the ground was placed relative to the rail head. Results without ground change only marginally for distant receivers.
+
 **Documentation**
 
 * **User guide restructured**: New :doc:`overview </user_guide/overview>`, a separate chapter for running the simulation, advanced topics (spatially varying tracks, moving excitation, validation against reference models, sound radiation) and background pages (rail model and damping, CFS-PML, discretization). Each step of the workflow states the default values and the available options.
+* The user guide now states the scope and limits of the model and the conventions (overview), and documents that track classes write derived values into components, that a ``DomSetup`` keeps its wavefield and where random numbers come from.
 * References of the user guide are now given per page; many sources of :cite:t:`mantel2026timedomain` were added to the literature list.
 
 v26.11
