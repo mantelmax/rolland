@@ -27,7 +27,7 @@ The diagram shows the objects of a simulation and how they are passed on; the nu
 * **One rail, rigid sleepers.** One rail of the track is simulated; the second rail is accounted for by the equivalent sleeper model. Sleepers are rigid, slabs are rigid.
 * **Linear, viscous.** The track is linear. Hysteretic loss factors are converted to viscous damping ({doc}`background/rail_model`).
 * **Excitation.** A vertical or lateral force on the rail head: a stationary Gaussian impulse or a moving random force. A wheel, a vehicle or a contact model are not part of the model yet.
-* **Frequency range.** The results in this guide are shown up to 5 to 6 kHz; the comparison with reference models ({doc}`advanced/validation`) covers up to 6 kHz. The lower limit and the resolution are $\Delta f = 1/T$, the upper limit is $1/(2\,\Delta t\,\text{skip})$, but the accuracy is governed by the spatial step $\Delta x$.
+* **Frequency range.** The results in this guide are shown up to 5 to 6 kHz; the comparison with reference models ({doc}`advanced/validation`) covers up to 6 kHz. The lower limit and the frequency resolution are given by $\Delta f = \frac{1}{T}$. The upper limit is $f_\mathrm{max} = \frac{1}{2\,\Delta t\,\cdot\,\text{skip}}$. The accuracy, however, is governed by the spatial step $\Delta x$.
 * **No checks.** Stability and the quality of the boundary domain are not checked, see {doc}`run_simulation`.
 * **Track decay rate** needs a periodic support and an excitation at mid-span ({doc}`evaluate_results`).
 * **Radiation** is experimental ({doc}`advanced/radiation`).
