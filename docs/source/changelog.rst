@@ -11,6 +11,7 @@ Unreleased
 
 **Changes**
 
+* **Documentation of the sleeper inertia**: ``Is_x``, ``Is_y`` and ``Is_z`` of :class:`~rolland.components.Sleeper` and :class:`~rolland.components.Slab` are second moments of volume, i.e. the mass moment of inertia divided by the density (unit m\ :sup:`5` for the sleeper and m\ :sup:`4` for the slab per meter of track). Docstrings and example comments gave wrong units; the calculation is unchanged.
 * **Standardized fractional-octave bands**: ``TrackDecayRate`` (``octave_fraction``) and ``TrackResponse.to_octave_bands`` / ``show(octave_fraction=...)`` now use the base-ten bands of IEC 61260-1 with the exact centre frequencies 1000 Hz * 10^(k/10) (new function :func:`~rolland.postprocessing.fractional_octave_bands`). Before, the bands started at the lowest frequency line, so their position depended on the simulation time. TDR and band spectra therefore change slightly.
 
 **Bug Fixes**
