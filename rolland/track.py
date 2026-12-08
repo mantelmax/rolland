@@ -653,7 +653,7 @@ class ContBallastedSingleRailTrack(BallastedSingleRailTrack):
     Example
     --------
     >>> from rolland.database.rail.db_rail import rail_60E1
-    >>> from rolland.components import ContPad, Slab
+    >>> from rolland.components import Ballast, ContPad, Slab
     >>> from rolland.track import ContBallastedSingleRailTrack
 
     >>> thepad = ContPad(
@@ -808,7 +808,7 @@ class SimplePeriodicBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     Example
     --------
     >>> from rolland.database.rail.db_rail import rail_60E1
-    >>> from rolland.components import DiscrPad, Sleeper
+    >>> from rolland.components import Ballast, DiscrPad, Sleeper
     >>> from rolland.track import SimplePeriodicBallastedSingleRailTrack
 
     >>> thepad = DiscrPad(
@@ -828,7 +828,7 @@ class SimplePeriodicBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     ...        Is_z=0.05934,
     ...        lengs=2.5,
     ...        rhos=2648,
-    ...        equ_wdths=0.245,
+    ...        wdths=0.245,
     ...        heights=0.185,
     ...        z_st=-0.185/2,
     ...        z_sb=0.185/2,
@@ -958,7 +958,7 @@ class ArrangedBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     Example
     --------
     >>> from rolland.database.rail.db_rail import rail_60E1
-    >>> from rolland.components import DiscrPad, Sleeper
+    >>> from rolland.components import Ballast, DiscrPad, Sleeper
     >>> from rolland.arrangement import PeriodicArrangement
     >>> from rolland.track import ArrangedBallastedSingleRailTrack
 
@@ -989,7 +989,7 @@ class ArrangedBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     ...        Is_z=0.05934/2,
     ...        lengs=2.5,
     ...        rhos=2648,
-    ...        equ_wdths=0.245,
+    ...        wdths=0.245,
     ...        heights=0.185,
     ...        z_st=-0.185/2,
     ...        z_sb=0.185/2,
@@ -1001,7 +1001,7 @@ class ArrangedBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     ...        Is_z=0.05934*2,
     ...        lengs=2.5,
     ...        rhos=2648,
-    ...        equ_wdths=0.245,
+    ...        wdths=0.245,
     ...        heights=0.185,
     ...        z_st=-0.185/2,
     ...        z_sb=0.185/2,
@@ -1018,11 +1018,12 @@ class ArrangedBallastedSingleRailTrack(DiscrBallastedSingleRailTrack):
     >>> pads = PeriodicArrangement(item=[thepadA, thepadB])
     >>> distances = PeriodicArrangement(item=[0.65, 0.5])    #Varying sleeper spacings
     >>> sleepers = PeriodicArrangement(item=[thesleeperA, thesleeperB])
+    >>> ballasts = PeriodicArrangement(item=[theballast])
     >>> track = ArrangedBallastedSingleRailTrack(
     ...     rail=rail_60E1,
     ...     pad=pads,
     ...     sleeper=sleepers,
-    ...     ballast=theballast,
+    ...     ballast=ballasts,
     ...     distance=distances,
     ...     num_mount=167,
     ...     z_f=0.081,

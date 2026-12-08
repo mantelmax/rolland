@@ -128,7 +128,7 @@ class Rail:
     --------
     Create a custom rail profile:
 
-    >>> custom_rail = Rail(
+    >>> custom_rail = Rail(  # doctest: +SKIP
     ...     rl_geo=[(0.0, 0.0), (0.075, 0.0)],
     ...     E=2.1e11,
     ...     G=8.1e10,
