@@ -54,7 +54,7 @@ The track is excited between two sleepers by a Gaussian impulse.
         ms=300.05,
         rhos=2648,
         
-        # Moments of inertia, normalized by density [m^5]
+        # Second moment of volume (mass moment of inertia / density) [m^5]
         Is_x=0.0593,
         Is_y=0.00089,
         Is_z=0.0596,

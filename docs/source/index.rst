@@ -33,6 +33,7 @@ Current Features
 * **Infinite Track Boundary (CFS-PML):** Uses absorbing boundary layers to eliminate artificial wave reflections.
 * **Flexible Track Structures:** Supports ballasted and slab tracks with continuous or discrete supports, including spatial (periodic or stochastic) track property variations.
 * **Excitation:** Includes stationary excitation (Gaussian impulse) and moving sources (e.g. moving random force).
+* **Sound Radiation (experimental):** A simplified monopole model calculates the radiated sound pressure of the rail from the simulated deflection.
 * **Post-Processing & Validation:** Computes point/transfer mobility, Track Decay Rate (TDR), and provides built-in reference models for easy validation.
 
 Planned Features
@@ -40,7 +41,7 @@ Planned Features
 
 * Non-linear Hertzian contact dynamics for wheel-rail interaction.
 * Multi-wheel vehicle pass-by excitation models.
-* Rail acoustic radiation modeling.
+* Validation and extension of the rail acoustic radiation model.
 
 .. image:: images/displ_sum_animated_sphinx.gif
    :width: 1000px

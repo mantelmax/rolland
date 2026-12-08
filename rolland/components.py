@@ -389,11 +389,14 @@ class Sleeper:
     ms : float
         Sleeper mass :math:`[kg]`.
     Is_x : float
-        Sleeper moment of inertia around x-axis, normalized by density :math:`[m^5]`.
+        Sleeper second moment of volume around x-axis, i.e. the mass moment of
+        inertia divided by the density ``rhos`` :math:`[m^5]`.
     Is_y : float
-        Sleeper moment of inertia around y-axis, normalized by density :math:`[m^5]`.
+        Sleeper second moment of volume around y-axis, i.e. the mass moment of
+        inertia divided by the density ``rhos`` :math:`[m^5]`.
     Is_z : float
-        Sleeper moment of inertia around z-axis, normalized by density :math:`[m^5]`.
+        Sleeper second moment of volume around z-axis, i.e. the mass moment of
+        inertia divided by the density ``rhos`` :math:`[m^5]`.
     rhos : float
         Density of sleeper :math:`[kg/m^3]`.
     Bs : float, optional, default: None
@@ -450,11 +453,14 @@ class Slab:
     ms : float
         Slab mass per meter :math:`[kg/m]`.
     Is_z : float
-        Slab moment of inertia per unit length around z-axis, normalized by density :math:`[m^4]`.
+        Slab second moment of volume per meter of track around z-axis, i.e. the mass
+        moment of inertia per meter divided by the density ``rhos`` :math:`[m^5/m = m^4]`.
     Is_y : float
-        Slab moment of inertia per unit length around y-axis, normalized by density :math:`[m^4]`.
+        Slab second moment of volume per meter of track around y-axis, i.e. the mass
+        moment of inertia per meter divided by the density ``rhos`` :math:`[m^5/m = m^4]`.
     Is_x : float
-        Slab moment of inertia per unit length around x-axis, normalized by density :math:`[m^4]`.
+        Slab second moment of volume per meter of track around x-axis, i.e. the mass
+        moment of inertia per meter divided by the density ``rhos`` :math:`[m^5/m = m^4]`.
     rhos : float
         Density of slab :math:`[kg/m^3]`.
     Bs : float, optional, default: None

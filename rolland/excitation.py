@@ -76,7 +76,7 @@ class StationaryExcitation(Excitation, ABC):
 class GaussianImpulse(StationaryExcitation):
     """Gaussian impulse excitation class.
 
-    Gaussian impulse according to :cite:p:`stampka_time-domain_2022`. This
+    Gaussian impulse according to :cite:p:`stampka2022a`. This
     excitation type is used for non-moving sources.
 
     Attributes
@@ -359,9 +359,11 @@ class RandomForce(MovingExcitation):
         rhs_tw = 1.0 / (discr.f['dp_xr'] / dt + rail.rho * rail.Ipr / dt**2)
         inv_dx = 1.0 / dx
 
-        # Uses the inherited self.y_e and self.z_e
+        # Uses the inherited self.y_e and self.z_e (same signs as GaussianImpulse)
         torque = -self._F_y * self.z_e + self._F_z * self.y_e
 
+        # The factors depend on the pad damping and therefore on x. They have to be evaluated at
+        # the injection node `idx`; otherwise the equation is executed for every x and accumulates.
         injections = []
         for k in range(4):
             idx, w = self._indices[k], self._weights[k]
@@ -370,15 +372,15 @@ class RandomForce(MovingExcitation):
                 [
                     Eq(
                         discr.u_z.forward.subs(x, idx),
-                        discr.u_z.forward.subs(x, idx) - w * self._F_z * rhs_bw1 * inv_dx,
+                        discr.u_z.forward.subs(x, idx) + w * self._F_z * rhs_bw1.subs(x, idx) * inv_dx,
                     ),
                     Eq(
                         discr.u_y.forward.subs(x, idx),
-                        discr.u_y.forward.subs(x, idx) - w * self._F_y * rhs_bw2 * inv_dx,
+                        discr.u_y.forward.subs(x, idx) + w * self._F_y * rhs_bw2.subs(x, idx) * inv_dx,
                     ),
                     Eq(
                         discr.phi_x.forward.subs(x, idx),
-                        discr.phi_x.forward.subs(x, idx) + w * torque * rhs_tw * inv_dx,
+                        discr.phi_x.forward.subs(x, idx) - w * torque * rhs_tw.subs(x, idx) * inv_dx,
                     ),
                 ],
             )

@@ -76,7 +76,7 @@ at the rail head under a lateral Gaussian impulse excitation.
         ms=300.05,
         rhos=2648,
         
-        # Moments of inertia, normalized by density [m^5]
+        # Second moment of volume (mass moment of inertia / density) [m^5]
         Is_x=0.0593,
         Is_y=0.00089,
         Is_z=0.0596,
@@ -93,7 +93,7 @@ at the rail head under a lateral Gaussian impulse excitation.
         # Mass per unit length [kg/m]
         ms=300.05 / slep_dist,
         
-        # Moments of inertia per unit length, normalized by density [m^4]
+        # Second moment of volume per unit length (mass moment of inertia / density) [m^4]
         Is_x=0.0593 / slep_dist,
         Is_y=0.00089 / slep_dist,
         Is_z=0.0596 / slep_dist,
