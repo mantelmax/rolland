@@ -37,7 +37,7 @@ myst_enable_extensions = [
     'amsmath',
 ]
 
-# Optional dependencies of rolland.radiation (not required to build the docs)
+# Dependencies of rolland.radiation are mocked, so the docs can be built without them
 autodoc_mock_imports = ['gmsh', 'librosa', 'soundfile']
 
 # Do not prefix class names with full module paths in signatures
@@ -84,6 +84,7 @@ autosummary_filename_map = {
     'rolland.deflection.Deflection': 'Deflection',
     'rolland.domainsetup.DomSetup': 'DomSetup',
     'rolland.postprocessing.PostProcessing': 'PostProcessing',
+    'rolland.postprocessing.fractional_octave_bands': 'fractional_octave_bands',
     'rolland.radiation.Radiation': 'Radiation',
     'rolland.radiation.SimplifiedMonopoleRadiation': 'SimplifiedMonopoleRadiation',
     'rolland.radiation.a_weighting': 'a_weighting',

@@ -145,8 +145,27 @@ button[title="Toggle color scheme"] {
 }
 
 /* Fix vertical alignment for citations */
-div.citation-list {
-    margin-top: 2.5rem !important;
+div.citation-list,
+.footnote-list {
+    margin-top: 3rem !important;
+    padding-top: 1rem !important;
+    border-top: 1px solid hsl(var(--border)) !important;
+    font-size: 0.85em;
+    color: hsl(var(--muted-foreground));
+}
+
+hr.footnotes {
+    display: none !important;
+}
+
+/* Heading for the reference list at the end of a page */
+div.citation-list::before,
+.footnote-list::before {
+    content: "References";
+    display: block;
+    font-weight: 600;
+    margin-bottom: 1rem;
+    color: hsl(var(--foreground));
 }
 
 div.citation {
@@ -198,4 +217,9 @@ div.cell, .cell, div.cell_input, div.cell_output {
 img:not(header img, nav img, .sidebar img, #left-sidebar img) {
     margin-top: 1.5rem !important;
     margin-bottom: 1.5rem !important;
+}
+
+/* Per-page reference lists: hide the back-reference list "(1,2)" so that all entries are aligned */
+aside.footnote > span.backrefs {
+    display: none;
 }

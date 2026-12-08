@@ -17,3 +17,11 @@ Classes
    TrackResponse
    TrackDecayRate
    VehicleResponse
+
+Functions
+---------
+
+.. autosummary::
+   :toctree: postprocessing
+
+   fractional_octave_bands

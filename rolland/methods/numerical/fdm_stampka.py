@@ -68,13 +68,14 @@ class PMLStampka:
     def pml(self, drbc, xbc):
         """Calculate exponentially increasing rail damping for boundary domain."""
         # Exponential increasing rail damping, added to dr.
-        return drbc * xbc ** self.alpha / self.l_bound ** self.alpha
+        return drbc * xbc**self.alpha / self.l_bound**self.alpha
+
 
 @dataclass(kw_only=True)
 class GaussianImpulseStampka:
     """Gaussian impulse excitation class.
 
-    Gaussian impulse according to :cite:p:`stampka_time-domain_2022`. This
+    Gaussian impulse according to :cite:p:`stampka2022a`. This
     excitation type is used for non-moving sources.
 
     Attributes
@@ -94,7 +95,7 @@ class GaussianImpulseStampka:
     def force(self, t):
         """Compute force array (contains force over time)."""
         tg = t - 4 * self.sigma
-        return self.a * tg / self.sigma ** 2 * exp(-tg ** 2 / self.sigma ** 2)
+        return self.a * tg / self.sigma**2 * exp(-(tg**2) / self.sigma**2)
 
 
 @dataclass(kw_only=True)
@@ -160,14 +161,18 @@ class DiscretizationStampka:
         """Calculate grid parameters."""
         self.nt = int(self.req_simt / self.dt)
         self.sim_t = self.nt * self.dt
-        dx_min = (self.bx * ((self.track.rail.E * self.track.rail.Iyr) /
-                             (6 * self.track.rail.mr)) ** (1 / 4) * self.dt ** (1 / 2))
+        dx_min = (
+            self.bx
+            * ((self.track.rail.E * self.track.rail.Iyr) / (6 * self.track.rail.mr)) ** (1 / 4)
+            * self.dt ** (1 / 2)
+        )
 
         # 0.6 refers to the theoretical sleeper distance
         min_sleeper_dist = 0.6
         self.dx = min_sleeper_dist / (min_sleeper_dist // dx_min)
-        self.bx_upd = self.dx / (((self.track.rail.E * self.track.rail.Iyr) /
-                                  (6 * self.track.rail.mr)) ** (1 / 4) * self.dt ** (1 / 2))
+        self.bx_upd = self.dx / (
+            ((self.track.rail.E * self.track.rail.Iyr) / (6 * self.track.rail.mr)) ** (1 / 4) * self.dt ** (1 / 2)
+        )
         self.nx = int(self.track.l_track / self.dx) + 1
 
     def calc_bound(self):
@@ -177,7 +182,7 @@ class DiscretizationStampka:
         mr = self.track.rail.mr
 
         # Characteristic numerical value
-        r = (youm * shearm) / mr *  self.dt ** 2 / self.dx ** 4
+        r = (youm * shearm) / mr * self.dt**2 / self.dx**4
 
         # Maximum value of damping coefficient in boundary domain
         drbc = r / 2 * mr / self.dt
@@ -190,7 +195,6 @@ class DiscretizationStampka:
 
         # Calculate damping array for boundary domain
         self.pml = self.bound.pml(drbc, xbc)
-
 
     def build_matrix(
         self,
@@ -223,24 +227,25 @@ class DiscretizationStampka:
         None
         """
         #   Suppressing warning
-        warnings.simplefilter("ignore", category=SparseEfficiencyWarning)
+        warnings.simplefilter('ignore', category=SparseEfficiencyWarning)
 
         # simplification factor
-        r = ((self.track.rail.E * self.track.rail.Iyr) * self.dt ** 2 /
-             (2 * self.track.rail.mr * self.dx ** 4))
+        r = (self.track.rail.E * self.track.rail.Iyr) * self.dt**2 / (2 * self.track.rail.mr * self.dx**4)
 
         # Coefficient matrix for x'''' (4th derivative)
-        D_diagonals = [ones(self.nx - 2),
-                       (-4) * ones(self.nx - 1),
-                       6 * ones(self.nx),
-                       (-4) * ones(self.nx - 1),
-                       ones(self.nx - 2)]
+        D_diagonals = [
+            ones(self.nx - 2),
+            (-4) * ones(self.nx - 1),
+            6 * ones(self.nx),
+            (-4) * ones(self.nx - 1),
+            ones(self.nx - 2),
+        ]
 
         D = diags(D_diagonals, [-2, -1, 0, 1, 2])
         Eye = eye(self.nx)
 
         A11_1_diagonals = self.dt / self.track.rail.mr * (vec_dr + vec_dp)
-        A11_1_diagonals += self.dt ** 2 / (2 * self.track.rail.mr) * vec_sp
+        A11_1_diagonals += self.dt**2 / (2 * self.track.rail.mr) * vec_sp
         A11_1 = diags([A11_1_diagonals], [0])
         A11 = (r * D + Eye + A11_1).tocsc()
 
@@ -248,20 +253,20 @@ class DiscretizationStampka:
         B11_1 = diags([B11_1_diagonals], [0])
         B11 = (2 * Eye + B11_1).tocsc()
 
-        C11_1_diagonals = self.dt ** 2 / (2 * self.track.rail.mr) * vec_sp
+        C11_1_diagonals = self.dt**2 / (2 * self.track.rail.mr) * vec_sp
         C11_1 = diags([C11_1_diagonals], [0])
         C11 = (-(Eye + C11_1 + r * D)).tocsc()
 
         A12_diagonals = -self.dt / self.track.rail.mr * vec_dp
-        A12_diagonals += -self.dt ** 2 / (2 * self.track.rail.mr) * vec_sp
+        A12_diagonals += -(self.dt**2) / (2 * self.track.rail.mr) * vec_sp
         A12 = diags([A12_diagonals], [0]).tocsc()
 
         A21_diagonals = -self.dt * vec_dp / vec_ms
-        A21_diagonals += -self.dt ** 2 / (2 * vec_ms) * vec_sp
+        A21_diagonals += -(self.dt**2) / (2 * vec_ms) * vec_sp
         A21 = diags([A21_diagonals], [0]).tocsc()
 
         A22_1_diagonals = self.dt * ((vec_dp + vec_db) / vec_ms)
-        A22_1_diagonals += self.dt ** 2 / (2 * vec_ms) * (vec_sp + vec_sb)
+        A22_1_diagonals += self.dt**2 / (2 * vec_ms) * (vec_sp + vec_sb)
         A22_1 = diags([A22_1_diagonals], [0])
         A22 = (Eye + A22_1).tocsc()
 
@@ -275,22 +280,19 @@ class DiscretizationStampka:
         B22_1 = diags([B22_1_diagonals], [0])
         B22 = (2 * Eye + B22_1).tocsc()
 
-        C12_diagonals = self.dt ** 2 / (2 * self.track.rail.mr) * vec_sp
+        C12_diagonals = self.dt**2 / (2 * self.track.rail.mr) * vec_sp
         C12 = diags([C12_diagonals], [0]).tocsc()
 
-        C21_diagonals = self.dt ** 2 / (2 * vec_ms) * vec_sp
+        C21_diagonals = self.dt**2 / (2 * vec_ms) * vec_sp
         C21 = diags([C21_diagonals], [0]).tocsc()
 
-        C22_1_diagonals = self.dt ** 2 * (vec_sp + vec_sb) / (2 * vec_ms)
+        C22_1_diagonals = self.dt**2 * (vec_sp + vec_sb) / (2 * vec_ms)
         C22_1 = diags([C22_1_diagonals], [0])
         C22 = (-(Eye + C22_1)).tocsc()
 
         self.A = bmat([[A11, A12], [A21, A22]], format='csc')
         self.B = bmat([[B11, B12], [B21, B22]], format='csc')
         self.C = bmat([[C11, C12], [C21, C22]], format='csc')
-
-
-
 
     def __post_init__(self):
         """Calculate superstructure property vectors."""
@@ -306,7 +308,7 @@ class DiscretizationStampka:
         self.vec_dr = self.track.rail.dr * ones(self.nx)
         self.vec_sp = zeros(self.nx)
         self.vec_dp = zeros(self.nx)
-        self.vec_ms = ones(self.nx)    # ones instead of zeros to avoid division by zero
+        self.vec_ms = ones(self.nx)  # ones instead of zeros to avoid division by zero
         self.vec_sb = zeros(self.nx)
         self.vec_db = zeros(self.nx)
 
@@ -318,9 +320,9 @@ class DiscretizationStampka:
         from the Perfectly Matched Layer (PML) at both ends of the grid.
         """
         # Boundary condition left side
-        self.vec_dr[:self.pml.size] += self.pml[::-1]
+        self.vec_dr[: self.pml.size] += self.pml[::-1]
         # Boundary condition right side
-        self.vec_dr[-self.pml.size:] += self.pml
+        self.vec_dr[-self.pml.size :] += self.pml
 
     def build_superstructure_vectors(self):
         """Handle track-specific logic.
@@ -358,7 +360,7 @@ class DiscretizationStampka:
             self.build_discrete_ballasted_track(e_z)
 
         else:
-            msg = "Track type not recognized!"
+            msg = 'Track type not recognized!'
             raise ValueError(msg)
 
     def build_discrete_slab_track(self, e_z):
@@ -408,7 +410,8 @@ class DiscretizationStampka:
             self.vec_sb[x_ind] = (self.track.mount_prop[i][2].sb_z * e_z) / self.dx
             self.vec_db[x_ind] = (self.track.mount_prop[i][2].db_z * e_z) / self.dx
 
-#---deflection.py---
+
+# ---deflection.py---
 @dataclass(kw_only=True)
 class DeflectionStampka:
     r"""Calculate deflection according to :cite:t:`stampka2022a`.
@@ -528,5 +531,3 @@ class DeflectionStampka:
 
             defl[:, t + 1] = u[0 : 2 * self.discr.nx]
         return defl
-
-
