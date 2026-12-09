@@ -31,6 +31,7 @@ class RollandResult(SimulationResult, Protocol):
 
     u_z_obs: ndarray
     store: str
+    obs_pos: list
     excit: Any
     discr: Any
     skip: int
@@ -204,6 +205,9 @@ class TrackResponse(PostProcessing):
         The mobility (velocity / force) spectrum array :math:`[m/(sN)]`.
     accelerance : ndarray
         The accelerance (acceleration / force) spectrum array :math:`[m/(s^2N)]`.
+    x_eval : float or None
+        Track position at which the response is evaluated :math:`[m]`. None if the position
+        is not fixed (moving excitation) or not known (analytical result).
 
     Example
     -------
@@ -220,6 +224,7 @@ class TrackResponse(PostProcessing):
     receptance: ndarray = field(default=None, init=False)
     mobility: ndarray = field(default=None, init=False)
     accelerance: ndarray = field(default=None, init=False)
+    x_eval: float | None = field(default=None, init=False)
 
     def __post_init__(self):
         """Initialize TrackResponse."""
@@ -262,6 +267,8 @@ class TrackResponse(PostProcessing):
                 else (round(result.excit.x_excit / result.discr.dx) if result.store == 'full' else 0)
             )
             signal = signal[:, idx]
+            # Grid nodes (store='full') or observation points (store='observe')
+            self.x_eval = result.excit.x_excit if result.store == 'excit' else result.obs_pos[idx][0]
 
         if coupled_rotation:
             phi_signal = getattr(result, f'phi_{coupled_rotation}_obs')
@@ -286,6 +293,7 @@ class TrackResponse(PostProcessing):
         direction = direction or 'z'
         offset = offset if offset is not None else 0.0
         idx = position_index if position_index is not None else result.ind_excit
+        self.x_eval = idx * result.discr.dx  # Stampka grid nodes lie at multiples of dx
 
         signal = result.deflection[idx]
 
@@ -450,6 +458,8 @@ class TrackDecayRate(PostProcessing):
         List of spatial indices used for TDR calculation.
     x_tdr : ndarray
         Spatial measurement positions for TDR calculation :math:`[m]`.
+    x_eval : ndarray
+        Track positions at which the responses are evaluated :math:`[m]`.
 
     Example
     -------
@@ -478,6 +488,7 @@ class TrackDecayRate(PostProcessing):
     tdr: ndarray = field(default_factory=lambda: np.array([]), init=False)
     ind_tdr: list[int] = field(default_factory=list, init=False)
     x_tdr: ndarray = field(default_factory=lambda: np.array([]), init=False)
+    x_eval: ndarray = field(default_factory=lambda: np.array([]), init=False)
 
     def __post_init__(self):
         """Initialize TrackDecayRate."""
@@ -496,6 +507,7 @@ class TrackDecayRate(PostProcessing):
             self.validate_excitation_position()
             self.find_tdr_points()
             self.validate_tdr_points()
+            self.x_eval = self.x_resp[self.ind_tdr]
             self.calculate_tdr(fraction=self.octave_fraction)
 
     def _parse_rolland(self, result):
@@ -522,6 +534,7 @@ class TrackDecayRate(PostProcessing):
             self.excitation = getattr(result.excit, f'force_{direction}')[:: result.skip]
         self.dt = result.discr.dt * result.skip
         self.dx = result.discr.dx
+        self.x_resp = np.asarray(result.obs_pos, dtype=float)[:, 0]  # Grid nodes
         self.ind_excit = round(result.excit.x_excit / self.dx)
         self.x_excit = self.ind_excit * self.dx
         self.track = result.track
@@ -531,6 +544,7 @@ class TrackDecayRate(PostProcessing):
         self.excitation = result.force
         self.dt = result.discr.dt
         self.dx = result.discr.dx
+        self.x_resp = np.arange(self.response_matrix.shape[1]) * self.dx  # Grid nodes at multiples of dx
         self.ind_excit = result.ind_excit
         self.x_excit = self.ind_excit * self.dx
         self.track = result.track

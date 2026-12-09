@@ -62,6 +62,7 @@ class DummyRollandResult:
     def __init__(self):
         self.u_z_obs = np.random.rand(100, 100)
         self.store = 'full'
+        self.obs_pos = [[float(i)] for i in range(100)]  # Grid nodes (dx = 1.0)
         self.excit = DummyExcit()
         self.discr = DummyDiscr()
         self.skip = 1
@@ -160,6 +161,19 @@ class TestPostprocessing:
         assert tr.freq is not None
         assert tr.receptance is not None
 
+    def test_track_response_evaluation_position(self):
+        """Test the stored position at which the track response is evaluated.
+
+        Numerical results are evaluated at a grid node, by default at the
+        excitation; analytical results have no fixed position.
+        """
+        rolland_result = DummyRollandResult()
+        rolland_result.obs_pos[5] = [5.02]  # Grid nodes need not lie exactly at multiples of dx
+        assert TrackResponse(result=rolland_result).x_eval == 5.02
+        assert TrackResponse(result=rolland_result, position_index=7).x_eval == 7.0
+        assert TrackResponse(result=DummyStampkaResult()).x_eval == pytest.approx(5 * 0.6)
+        assert TrackResponse(result=DummyAnalyticalResult()).x_eval is None
+
     def test_track_decay_rate_stampka(self):
         """Test calculation of narrowband Track Decay Rate.
 
@@ -198,6 +212,7 @@ class TestPostprocessing:
         tdr = TrackDecayRate(result=result, octave_fraction=None)
 
         np.testing.assert_array_equal(tdr.ind_tdr, 606 + np.rint(X_TDR / 0.05))
+        np.testing.assert_allclose(tdr.x_eval, np.array(tdr.ind_tdr) * 0.05)
         assert np.all(np.isfinite(tdr.tdr))
 
     @pytest.mark.parametrize(
@@ -229,6 +244,7 @@ class TestPostprocessing:
 
         np.testing.assert_allclose(tdr_narrow.freq, result.f)
         np.testing.assert_allclose(tdr_narrow.tdr, expected_tdr)
+        np.testing.assert_allclose(tdr_narrow.x_eval, x_excit + X_TDR)
         assert tdr_octave.tdr.size > 0
         assert np.all(np.isfinite(tdr_octave.tdr))
 
