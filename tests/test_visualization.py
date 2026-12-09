@@ -1,20 +1,26 @@
 """Tests for visualization module."""
 
 import gc
+from itertools import combinations
+from types import SimpleNamespace
 
 import matplotlib as mpl
 import numpy as np
 import pytest
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.collections import PatchCollection
-from matplotlib.offsetbox import AnnotationBbox
+from matplotlib.colors import same_color
+from matplotlib.offsetbox import AnnotationBbox, VPacker
 
 import rolland
+from rolland import visualization
 from rolland.arrangement import PeriodicArrangement
 from rolland.boundary import CFSPML
 from rolland.components import Ballast, ContPad, DiscrPad, Slab, Sleeper
 from rolland.database.rail.db_rail import rail_60E1
+from rolland.domainsetup import DomSetup
 from rolland.excitation import GaussianImpulse, RandomForce
+from rolland.postprocessing import TrackDecayRate, TrackResponse
 from rolland.track import (
     ArrangedBallastedSingleRailTrack,
     ArrangedSlabSingleRailTrack,
@@ -102,6 +108,12 @@ def cont_slab():
     return ContSlabSingleRailTrack(rail=rail_60E1, pad=CONT_PAD, l_track=20.0, z_f=0.081, y_f=0.0)
 
 
+@pytest.fixture(scope='module')
+def discr(uniform_ballasted):
+    """Grid of the ballasted track without variation (228 nodes)."""
+    return DomSetup(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND))
+
+
 @pytest.fixture(autouse=True)
 def close_figures():
     """Close all figures after each test."""
@@ -137,6 +149,36 @@ def scroll(ax, button, times=1):
     for _ in range(times):
         ax.figure.canvas.callbacks.process('scroll_event', MouseEvent('scroll_event', ax.figure.canvas, x, y,
                                                                       button=button))
+
+
+def marker_lines(ax, marker):
+    """Return the lines drawn with the given marker."""
+    return [line for line in ax.lines if line.get_marker() == marker]
+
+
+def arrows(ax, color):
+    """Return the arrows of the given color in drawing order."""
+    return [t for t in ax.texts
+            if getattr(t, 'arrow_patch', None) is not None and same_color(t.arrow_patch.get_edgecolor(), color)]
+
+
+def post_label(ax):
+    """Return the label of the measurement positions and its lines as (arrow symbol, text)."""
+    (label,) = [box for box in ax.artists if isinstance(box, AnnotationBbox) and isinstance(box.offsetbox, VPacker)]
+    lines = [tuple(area.get_children()[0] for area in row.get_children()) for row in label.offsetbox.get_children()]
+    return label, lines
+
+
+def rail_label(ax):
+    """Return the label of the rail."""
+    return next(t for t in ax.texts if t.get_text().startswith('Rail'))
+
+
+def with_positions(post_cls, x_eval):
+    """Postprocessing instance without result, with the given measurement positions."""
+    post = post_cls()
+    post.x_eval = x_eval
+    return post
 
 
 # --- Package import ---------------------------------------------------------------
@@ -287,6 +329,14 @@ def test_stationary_excitation(uniform_ballasted, force_dir, expected):
     assert force.xy[0] == excit.x_excit
 
 
+def test_lateral_force_in_rail_head(uniform_ballasted):
+    """The symbol of a lateral force is drawn in the rail head, where the force acts."""
+    ax = TrackSchematic(track=uniform_ballasted, excit=GaussianImpulse(x_excit=5.0, force_dir='lateral')).plot()
+    symbol = next(t for t in ax.texts if t.get_text() == r'$\odot$')
+    assert symbol.xy[0] == 5.0
+    assert 2.8 < symbol.xy[1] < 2.95  # Between the bottom and the top of the rail head
+
+
 def test_moving_excitation(uniform_ballasted):
     """A moving excitation is drawn as wheel at the end of the left boundary domain."""
     excit = RandomForce(v=30.0, F_stat_z=5e4, F_stat_y=0.0)
@@ -295,6 +345,158 @@ def test_moving_excitation(uniform_ballasted):
     assert len(wheels) == 1
     assert wheels[0].xy[0] == L_BOUND
     assert 'v = 30 m/s' in texts(ax)
+
+
+# --- Grid nodes and measurement positions -----------------------------------------
+
+
+def test_grid_nodes(uniform_ballasted, discr):
+    """The nodes are drawn at their actual positions; the rail label gives number and spacing."""
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr).plot(x_range=(0.0, 4.0))
+    spacing = discr.grid.spacing[0]
+    (nodes,) = marker_lines(ax, 'o')
+    np.testing.assert_allclose(nodes.get_xdata(), np.arange(int(4.0 / spacing) + 1) * spacing)
+    assert f'Rail\n{discr.nx} nodes, Δx = {spacing:.4g} m' in labels(ax)
+
+
+def test_grid_nodes_only_in_sections_with_few_nodes(uniform_ballasted, discr, monkeypatch):
+    """Sections with many nodes show them in the rail label only."""
+    monkeypatch.setattr(visualization, '_MAX_DETAIL_NODES', 100)
+    section = TrackSchematic(track=uniform_ballasted, discr=discr).plot(x_range=(0.0, 4.0))  # 80 nodes
+    assert len(marker_lines(section, 'o')) == 1
+
+    overview = TrackSchematic(track=uniform_ballasted, discr=discr).plot()
+    assert marker_lines(overview, 'o') == []
+    assert any(label.startswith(f'Rail\n{discr.nx} nodes') for label in labels(overview))
+
+
+def test_nodes_in_boundary_domains_hollow(uniform_ballasted, discr):
+    """If the boundary domains are shown, the nodes inside them are drawn hollow."""
+    assert len(marker_lines(TrackSchematic(track=uniform_ballasted, discr=discr).plot(), 'o')) == 1
+
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr, bound=discr.bound).plot()
+    inner, bound_nodes = marker_lines(ax, 'o')
+    x = bound_nodes.get_xdata()
+    assert same_color(bound_nodes.get_markerfacecolor(), 'white')
+    assert x.size == sum(discr.bound_dom.border[0])
+    assert np.all((x < L_BOUND) | (x > uniform_ballasted.l_track - L_BOUND))
+    assert inner.get_xdata().size == discr.nx - x.size
+
+
+def test_scroll_moves_nodes(uniform_ballasted, discr):
+    """The nodes follow the shown section when scrolling."""
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr).plot(x_range=(0.0, 4.0), scroll=True)
+    scroll(ax, 'up', times=5)  # Section 2 m ... 6 m
+    (nodes,) = marker_lines(ax, 'o')
+    assert nodes.get_xdata().min() >= 2.0
+    assert nodes.get_xdata().max() <= 6.0
+
+
+def test_measurement_positions(uniform_ballasted):
+    """Measurement positions are arrows onto the rail, one color per postprocessing instance.
+
+    A common label lists them in list order, each line led by an arrow symbol in the color of
+    the arrows.
+    """
+    response = with_positions(TrackResponse, 5.03)
+    tdr = with_positions(TrackDecayRate, np.array([5.03, 5.53, 6.28]))
+    ax = TrackSchematic(track=uniform_ballasted, post=[response, tdr]).plot()
+
+    assert [arrow.xy for arrow in arrows(ax, 'tab:red')] == [(5.03, 2.95)]  # Top of the rail head
+    np.testing.assert_allclose([arrow.xy[0] for arrow in arrows(ax, 'tab:green')], tdr.x_eval)
+
+    _, lines = post_label(ax)
+    assert [(symbol.get_text(), text.get_text()) for symbol, text in lines] == [
+        ('↓', 'Track response: x = 5.03 m'), ('↓', 'TDR: 3 positions, 5.03 … 6.28 m')]
+    (response_symbol, response_text), (tdr_symbol, tdr_text) = lines
+    assert same_color(response_symbol.get_color(), 'tab:red')
+    assert same_color(tdr_symbol.get_color(), 'tab:green')
+    assert same_color(response_text.get_color(), 'black')
+    assert same_color(tdr_text.get_color(), 'black')
+
+
+def test_coinciding_arrows(uniform_ballasted):
+    """Coinciding arrows are drawn with decreasing length, each on top of the previous one."""
+    posts = [with_positions(TrackResponse, 5.0), with_positions(TrackDecayRate, np.array([5.0, 6.0]))]
+    ax = TrackSchematic(track=uniform_ballasted, excit=GaussianImpulse(x_excit=5.0), post=posts).plot()
+
+    force = next(t for t in ax.texts if t.get_text() == '$F_z$')
+    stack = [force, arrows(ax, 'tab:red')[0], arrows(ax, 'tab:green')[0]]
+    lengths = [arrow.xyann[1] for arrow in stack]
+    drawing_order = [ax.texts.index(arrow) for arrow in stack]
+    assert lengths == sorted(lengths, reverse=True)
+    assert drawing_order == sorted(drawing_order)
+
+
+def test_single_postprocessing_instance(uniform_ballasted):
+    """A single postprocessing instance can be given without list."""
+    ax = TrackSchematic(track=uniform_ballasted, post=with_positions(TrackDecayRate, np.array([5.0, 6.0]))).plot()
+    assert len(arrows(ax, 'tab:red')) == 2
+
+
+def test_labels_do_not_overlap(uniform_ballasted):
+    """The label of the measurement positions is added above the other labels without overlap."""
+    posts = [with_positions(TrackResponse, 5.0), with_positions(TrackDecayRate, np.array([5.0, 6.0]))]
+    ax = TrackSchematic(track=uniform_ballasted, excit=GaussianImpulse(x_excit=5.0), post=posts).plot()
+    ax.figure.canvas.draw()
+    boxes = [t.get_bbox_patch().get_window_extent() for t in ax.texts if t.get_bbox_patch() is not None]
+    boxes.append(post_label(ax)[0].patch.get_window_extent())
+    assert len(boxes) == 5  # Rail, pad, sleeper, ballast and measurement positions
+    for first, second in combinations(boxes, 2):
+        assert not first.overlaps(second)
+    assert all(box.y1 <= ax.figure.bbox.y1 for box in boxes)
+
+
+def test_measurement_label_above_rail_label_in_flat_axes(uniform_ballasted):
+    """The label of the measurement positions stays above the rail label even in flat axes."""
+    import matplotlib.pyplot as plt
+
+    posts = [with_positions(TrackResponse, 5.0), with_positions(TrackDecayRate, np.array([5.0, 6.0])),
+             with_positions(TrackResponse, 6.0)]
+    _, ax = plt.subplots(figsize=(10, 2.5), layout='constrained')
+    TrackSchematic(track=uniform_ballasted, post=posts).plot(ax=ax)
+    ax.figure.canvas.draw()
+    rail = rail_label(ax).get_bbox_patch().get_window_extent()
+    measurement = post_label(ax)[0].patch.get_window_extent()
+    assert measurement.y0 > rail.y1
+
+
+def test_figure_height_follows_vertical_range(uniform_ballasted, varied_ballasted):
+    """New figures are taller if more is shown above or below the track, at the same scale."""
+    def scale(ax):
+        """Return the vertical scale of the schematic in inches per unit."""
+        ax.figure.canvas.draw()
+        return ax.get_window_extent().height / ax.figure.dpi / np.ptp(ax.get_ylim())
+
+    plain = TrackSchematic(track=uniform_ballasted).plot()
+    excited = TrackSchematic(track=uniform_ballasted, excit=GaussianImpulse(x_excit=5.0),
+                             bound=CFSPML(l_bound=L_BOUND)).plot()
+    spacings = TrackSchematic(track=varied_ballasted).plot()  # Spacing dimensions below the ground
+    assert plain.figure.get_figheight() == pytest.approx(4.0)
+    assert excited.figure.get_figheight() > plain.figure.get_figheight()
+    assert spacings.figure.get_figheight() > plain.figure.get_figheight()
+    assert scale(excited) == pytest.approx(scale(plain), rel=0.05)
+
+
+@pytest.mark.parametrize(('post', 'error', 'match'), [
+    (object(), TypeError, 'not supported'),
+    (TrackResponse(), ValueError, 'fixed position'),  # Analytical result or moving excitation
+])
+def test_invalid_postprocessing(uniform_ballasted, post, error, match):
+    """Postprocessing instances without fixed measurement positions cannot be shown."""
+    with pytest.raises(error, match=match):
+        TrackSchematic(track=uniform_ballasted, post=post)
+
+
+def test_grid_and_postprocessing_of_other_track(uniform_ballasted, varied_slab, discr):
+    """The grid and the postprocessing must belong to the shown track."""
+    with pytest.raises(ValueError, match='discr'):
+        TrackSchematic(track=varied_slab, discr=discr)
+
+    response = with_positions(TrackResponse, 5.0)
+    response.result = SimpleNamespace(track=uniform_ballasted)
+    with pytest.raises(ValueError, match='post'):
+        TrackSchematic(track=varied_slab, post=response)
 
 
 # --- Scrolling --------------------------------------------------------------------
