@@ -6,8 +6,9 @@
     TrackSchematic
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from itertools import groupby
+from numbers import Real
 
 import numpy as np
 from matplotlib.cm import ScalarMappable
@@ -91,10 +92,15 @@ _UNITS = {
     **dict.fromkeys(('sp_x', 'sp_y', 'sp_z', 'sb_x', 'sb_y', 'sb_z'), ('N/m', 'N/m²')),
     **dict.fromkeys(('sp_xr', 'sp_yr', 'sp_zr', 'sb_xr', 'sb_yr', 'sb_zr'), ('Nm/rad', 'Nm/rad/m')),
     **dict.fromkeys(('dp_x', 'dp_y', 'dp_z', 'db_x', 'db_y', 'db_z'), ('Ns/m', 'Ns/m²')),
+    **dict.fromkeys(('dp_xr', 'db_xr', 'db_yr', 'db_zr'), ('Nms/rad', 'Nms/rad/m')),
+    'sp_w': ('Nm/m', 'N/m²'),
     'ms': ('kg', 'kg/m'),
     **dict.fromkeys(('Is_x', 'Is_y', 'Is_z'), ('m⁴', 'm⁴/m')),
     'wdthp': ('m', 'm'),
     'wdths': ('m', 'm'),
+    'rhos': ('kg/m³', 'kg/m³'),
+    'Bs': ('Nm²', 'Nm²'),
+    **dict.fromkeys(('lengs', 'heights', 'equ_wdths', 'z_st', 'z_sb', 'y_sc'), ('m', 'm')),
 }
 
 # Unit curly brace as (depth, position) control points; the tip points away from the track.
@@ -124,6 +130,8 @@ _POST_ARROW_STEP = 8  # shortening per further instance in points, i.e. length o
 _POST_ARROW_MIN = 6  # minimum length (arrow head only)
 _POST_LABEL_GAP = 9  # distance of their common label above the rail label in points
 
+_HOVER_GAP = 12  # distance of the box with the values of a component from the mouse position in points
+
 
 @dataclass(kw_only=True)
 class _Layer:
@@ -136,6 +144,7 @@ class _Layer:
     unit: str
     x: np.ndarray
     width: np.ndarray
+    components: tuple  # components at the positions, e.g. the pads
     values: np.ndarray
 
     @property
@@ -170,7 +179,9 @@ class TrackSchematic:
     pad stiffness, or of any other selected property. Darker colors correspond to higher
     values. If a property varies along the track, a colorbar
     shows its values and a brace marks the varying layers; otherwise, the value is given
-    next to the layer. Varying sleeper spacings are dimensioned below the ground.
+    next to the layer. Varying sleeper spacings are dimensioned below the ground. In
+    interactive plots, hovering over a block shows all values of its component, e.g. to check
+    individually varied components.
 
     Optionally, the excitation and the boundary domains are shown. A stationary impulse is
     drawn as force arrow (vertical) or force symbol (lateral) at its position. A moving
@@ -224,8 +235,9 @@ class TrackSchematic:
     >>> schematic = TrackSchematic(track=track)  # track: any track instance
     >>> ax = schematic.plot()
 
-    The 10 m section can be moved along the track and the degree of freedom can be switched
-    (interactive backends only). Whole track without slider and buttons:
+    The 10 m section can be moved along the track, the degree of freedom can be switched and
+    hovering over a block shows the values of its component (interactive backends only). Whole
+    track without slider, buttons and hovering:
 
     >>> ax = schematic.plot(scroll=False)
 
@@ -291,7 +303,7 @@ class TrackSchematic:
             msg = 'The track response has no fixed position (moving excitation or analytical result).'
             raise ValueError(msg)
 
-    def plot(self, ax=None, x_range=None, scroll=True):
+    def plot(self, ax=None, x_range=None, scroll=True, hover=True):
         """Plot the schematic of the track.
 
         Parameters
@@ -308,6 +320,10 @@ class TrackSchematic:
             freedom of the shown support properties (unless all of them are given explicitly).
             Requires an interactive matplotlib backend (e.g. a separate plot window or
             ``%matplotlib widget`` in Jupyter). Static outputs only show the initial state.
+        hover : bool, default=True
+            If True and ``scroll`` is True, hovering over a support block shows all values of its
+            component (e.g. of a pad) next to it; the property represented by the color
+            intensity is marked.
 
         Returns
         -------
@@ -343,8 +359,9 @@ class TrackSchematic:
         window_artists = self._draw_window(ax, x_range)
         if has_slider:
             self._add_scroll(ax, x_range, window_artists)
-        if has_dof_buttons:
-            self._add_dof_buttons(ax, panel, slots, blocks, dof_artists)
+        buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
+        if scroll and hover:
+            self._add_hover(ax, buttons)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -510,6 +527,58 @@ class TrackSchematic:
         buttons.on_clicked(show)
         # The canvas holds the buttons only weakly; the panel keeps them alive.
         panel.dof_buttons = buttons
+        return buttons
+
+    def _add_hover(self, ax, buttons=None):
+        """Show the values of the support component under the mouse in a box next to its block.
+
+        The buttons of the degrees of freedom, if given, select the marked property.
+        """
+        canvas = ax.figure.canvas
+        layers = self._collect_layers(self.dof)  # positions and components, the same in any DOF
+        discrete = self._positions is not None
+        # Created once and then only updated: adding or removing an artist would redraw the whole
+        # figure in interactive mode.
+        box = _hover_box(ax)
+        hit = None  # layer and block index of the shown values
+        background = None  # figure without the box, onto which only the box is drawn (blitting)
+
+        def show(new_hit, x=None):
+            """Show the values of a block (None: none), drawing only the box onto the background."""
+            nonlocal hit
+            if new_hit == hit or background is None:
+                return
+            hit = new_hit
+            if hit is not None:
+                dof = buttons.value_selected if buttons is not None else self.dof
+                _show_values(box, layers[hit[0]], hit[1], self._props(dof)[hit[0]], discrete, x)
+            box.set_visible(hit is not None)
+            canvas.restore_region(background)
+            ax.draw_artist(box)
+            canvas.blit(ax.figure.bbox)
+
+        def on_move(event):
+            if event.inaxes is ax:
+                show(_hit_block(layers, event.xdata, event.ydata), event.xdata)
+            else:
+                show(None)
+
+        def on_draw(_):
+            nonlocal background
+            background = canvas.copy_from_bbox(ax.figure.bbox)
+            ax.draw_artist(box)  # nothing if hidden
+
+        def on_xlim_changed(_):
+            # The section moves, the box would be at a wrong position; the next full draw follows.
+            nonlocal hit
+            hit = None
+            box.set_visible(False)
+
+        # The canvas and the axes keep these callbacks alive.
+        canvas.mpl_connect('motion_notify_event', on_move)
+        canvas.mpl_connect('figure_leave_event', lambda _: show(None))
+        canvas.mpl_connect('draw_event', on_draw)
+        ax.callbacks.connect('xlim_changed', on_xlim_changed)
 
     @property
     def _positions(self):
@@ -574,21 +643,21 @@ class TrackSchematic:
         else:
             # Continuous support: one block over the whole track length.
             x = np.array([track.l_track / 2])
-            pads, sleepers, ballasts = [track.pad], [track.slab], [getattr(track, 'ballast', None)]
+            pads, sleepers, ballasts = (track.pad,), (track.slab,), (getattr(track, 'ballast', None),)
             width = np.array([track.l_track])
             sleeper_label = 'Slab'
 
         layers = [
-            _Layer(label='Pad', color=_COLORS['pad'], z=_Z_PAD, prop=pad_prop,
-                   unit=_unit(pad_prop, discrete), x=x, width=width, values=_values(pads, pad_prop)),
+            _Layer(label='Pad', color=_COLORS['pad'], z=_Z_PAD, prop=pad_prop, unit=_unit(pad_prop, discrete),
+                   x=x, width=width, components=pads, values=_values(pads, pad_prop)),
         ]
         if not is_slab:
             layers += [
                 _Layer(label=sleeper_label, color=_COLORS['sleeper'], z=_Z_SLEEPER, prop=sleeper_prop,
-                       unit=_unit(sleeper_prop, discrete), x=x, width=width,
+                       unit=_unit(sleeper_prop, discrete), x=x, width=width, components=sleepers,
                        values=_values(sleepers, sleeper_prop)),
                 _Layer(label='Ballast', color=_COLORS['ballast'], z=_Z_BALLAST, prop=ballast_prop,
-                       unit=_unit(ballast_prop, discrete), x=x, width=width,
+                       unit=_unit(ballast_prop, discrete), x=x, width=width, components=ballasts,
                        values=_values(ballasts, ballast_prop)),
             ]
         return layers
@@ -678,6 +747,61 @@ def _post_label(ax, lines, rail_label):
                                  xybox=(0, _POST_LABEL_GAP), boxcoords='offset points', box_alignment=(0, 0),
                                  pad=0.3, fontsize='small', bboxprops={'fc': 'white', 'ec': 'black', 'lw': 0.8},
                                  annotation_clip=False))
+
+
+def _numeric_values(component) -> list[tuple[str, float]]:
+    """Return the numeric attributes of a component as (name, value) in the order of its fields."""
+    values = [(field.name, getattr(component, field.name, None)) for field in fields(component)]
+    return [(name, value) for name, value in values if isinstance(value, Real) and not isinstance(value, bool)]
+
+
+def _hit_block(layers, x, z) -> tuple[int, int] | None:
+    """Return the indices of the layer and of the block at (x, z), None if there is no block."""
+    for i, layer in enumerate(layers):
+        if layer.z[0] <= z <= layer.z[1]:
+            # The blocks of a layer do not overlap: only the neighbors of x can contain it.
+            k = int(np.searchsorted(layer.x, x))
+            for j in (k - 1, k):
+                if 0 <= j < layer.x.size and abs(x - layer.x[j]) <= layer.width[j] / 2:
+                    return i, j
+    return None
+
+
+def _hover_box(ax) -> AnnotationBbox:
+    """Add an empty, invisible box for the values of a component and return it.
+
+    The box is drawn on its own onto the figure (blitting) and does not affect the layout.
+    """
+    rows = [TextArea('', textprops={'fontsize': 'small', 'fontweight': 'bold'}),  # title
+            TextArea('', textprops={'fontsize': 'small'})]  # values
+    box = AnnotationBbox(VPacker(children=rows, align='left', pad=0, sep=2), (0, 0), boxcoords='offset points',
+                         box_alignment=(0, 0.5), pad=0.3, fontsize='small',
+                         bboxprops={'fc': 'white', 'ec': 'black', 'lw': 0.8}, annotation_clip=False)
+    box.set_animated(True)
+    box.set_in_layout(False)
+    box.set_visible(False)
+    return ax.add_artist(box)
+
+
+def _show_values(box, layer, index, prop, discrete, x):
+    """Fill the box with the values of the component of a block and place it next to position x.
+
+    The shown property is marked. In the right half of the plot, the box is left of x. It is
+    shifted down or up where it would extend beyond the figure (top-aligned if it is taller).
+    """
+    title, values = box.offsetbox.get_children()
+    title.set_text(f'{layer.label} {index + 1} of {layer.x.size}, x = {layer.x[index]:.4g} m' if discrete
+                   else layer.label)
+    values.set_text('\n'.join(f'{name} = {_fmt(value, _unit(name, discrete))}' + (' ◀' if name == prop else '')
+                              for name, value in _numeric_values(layer.components[index])))
+    box.xy = (x, sum(layer.z) / 2)
+    box.xybox = (_HOVER_GAP, 0)
+    ax = box.axes
+    extent = box.get_window_extent()  # in pixels
+    # The box is aligned at its left edge: shifted by its width to be left of x
+    dx = -_HOVER_GAP - extent.width * 72 / ax.figure.dpi if x > sum(ax.get_xlim()) / 2 else _HOVER_GAP
+    dy = np.clip(0, -extent.y0, ax.figure.bbox.height - extent.y1) * 72 / ax.figure.dpi
+    box.xybox = (dx, dy)
 
 
 def _boundary_domains(l_track, l_bound):
