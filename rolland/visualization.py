@@ -189,13 +189,14 @@ class TrackSchematic:
     together with its velocity. The boundary domains (PML) at both track ends are shaded.
 
     Likewise, the grid nodes and the measurement positions of postprocessing results can be
-    shown, both at the positions used in the simulation. The nodes are drawn as dots on the
-    rail, in sections with few nodes only; the rail label gives their number and spacing. If
-    the boundary domains are shown, the nodes inside them are drawn hollow. The measurement
-    positions of track responses and track decay rates are drawn as arrows onto the rail, with
-    one color per postprocessing instance and one common label above the rail label. Further
-    instances get shorter arrows on top, so that arrows at the same position remain visible as
-    segments of different colors.
+    shown. The nodes are drawn at their positions in the simulation as dots on the rail, in
+    sections with few nodes only; the rail label gives their number and spacing. If the
+    boundary domains are shown, the nodes inside them are drawn hollow. The measurement
+    positions of track responses and track decay rates are drawn at the requested positions
+    (e.g. at the excitation), from which the evaluated nodes can deviate slightly. They are
+    drawn as arrows onto the rail, with one color per postprocessing instance and one common
+    label above the rail label. Further instances get shorter arrows on top, so that arrows at
+    the same position remain visible as segments of different colors.
 
     The track position (x-axis) is to scale, the vertical layout is schematic.
 
@@ -890,12 +891,28 @@ def _draw_nodes(ax, nodes, border, x_range) -> list:
     return artists
 
 
+def _requested_positions(post) -> np.ndarray:
+    """Return the requested measurement positions of a postprocessing instance.
+
+    The evaluated grid nodes (x_eval) can lie slightly apart from them, as the node spacing of a
+    simulation differs slightly from dx.
+    """
+    if isinstance(post, TrackDecayRate) and post.x_tdr.size:
+        return post.x_excit + post.x_tdr  # The positions assumed by the TDR
+    result = post.result
+    if isinstance(post, TrackResponse) and getattr(result, 'store', None) == 'full':
+        # The given grid index at a multiple of dx, by default the excitation position
+        x = post.position_index * result.discr.dx if post.position_index is not None else result.excit.x_excit
+        return np.array([x])
+    return np.atleast_1d(post.x_eval)  # The same as requested (observation points, excitation position)
+
+
 def _draw_measurement(ax, post, color, length) -> str:
     """Draw the measurement positions of a postprocessing instance as arrows onto the rail.
 
     Returns their description for the label.
     """
-    x = np.atleast_1d(post.x_eval)
+    x = _requested_positions(post)
     for x_pos in x:
         ax.annotate('', xy=(x_pos, _Z_RAIL[-1]), xytext=(0, length), textcoords='offset points',
                     arrowprops={'arrowstyle': '-|>', 'color': color, 'lw': 1.5, 'shrinkA': 0, 'shrinkB': 0})

@@ -466,6 +466,29 @@ def test_measurement_positions(uniform_ballasted):
     assert same_color(tdr_text.get_color(), 'black')
 
 
+def test_measurement_positions_requested_not_grid_nodes(uniform_ballasted):
+    """Measurement positions are shown where they were requested, not at the evaluated grid nodes.
+
+    The nodes of a simulation lie slightly apart from multiples of dx (here by 0.05 %).
+    """
+    result = SimpleNamespace(track=uniform_ballasted, store='full', discr=SimpleNamespace(dx=0.05),
+                             excit=SimpleNamespace(x_excit=5.0))
+    at_excitation = with_positions(TrackResponse, 5.0025)  # By default at the excitation
+    at_excitation.result = result
+    at_index = with_positions(TrackResponse, 6.003)  # Grid index 120
+    at_index.result, at_index.position_index = result, 120
+    tdr = with_positions(TrackDecayRate, np.array([5.0025, 5.30265]))
+    tdr.x_excit, tdr.x_tdr = 5.0, np.array([0.0, 0.3])  # Relative to the excitation
+    ax = TrackSchematic(track=uniform_ballasted, post=[at_excitation, at_index, tdr]).plot()
+
+    np.testing.assert_allclose([arrow.xy[0] for arrow in arrows(ax, 'tab:red')], [5.0])
+    np.testing.assert_allclose([arrow.xy[0] for arrow in arrows(ax, 'tab:green')], [6.0])
+    np.testing.assert_allclose([arrow.xy[0] for arrow in arrows(ax, 'tab:orange')], [5.0, 5.3])
+    _, lines = post_label(ax)
+    assert [text.get_text() for _, text in lines] == [
+        'Track response: x = 5 m', 'Track response: x = 6 m', 'TDR: 2 positions, 5 … 5.3 m']
+
+
 def test_coinciding_arrows(uniform_ballasted):
     """Coinciding arrows are drawn with decreasing length, each on top of the previous one."""
     posts = [with_positions(TrackResponse, 5.0), with_positions(TrackDecayRate, np.array([5.0, 6.0]))]
