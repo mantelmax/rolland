@@ -10,16 +10,16 @@ from dataclasses import dataclass
 from itertools import groupby
 
 import numpy as np
-from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
-from matplotlib.collections import PatchCollection
-from matplotlib.colorbar import make_axes
+from matplotlib.collections import PolyCollection
+from matplotlib.colorbar import Colorbar, make_axes
 from matplotlib.colors import LinearSegmentedColormap, Normalize, to_rgb
 from matplotlib.offsetbox import AnnotationBbox, DrawingArea, HPacker, TextArea, VPacker
 from matplotlib.patches import Circle, PathPatch, Rectangle
 from matplotlib.path import Path
+from matplotlib.text import Text
 from matplotlib.ticker import EngFormatter, FuncFormatter
-from matplotlib.transforms import ScaledTranslation
+from matplotlib.transforms import ScaledTranslation, Transform
 
 from .boundary import CFSPML
 from .domainsetup import DomSetup
@@ -146,11 +146,17 @@ class _Layer:
 
 @dataclass
 class _ColorbarSlot:
-    """Colorbar axes of a layer that keeps its width when the degree of freedom is switched."""
+    """Colorbar of a layer that keeps its width when the degree of freedom is switched."""
 
-    ax: Axes
+    cbar: Colorbar  # created once, then updated with the values of each degree of freedom
     label_distance: float = 0.0  # distance of the label from the bar, beyond all tick labels [points]
-    label: str = ''  # a label of the colorbar, which an unused slot keeps invisibly
+    placeholder: Text | None = None  # invisible label that keeps the space while the layer is constant
+
+    @property
+    def label_pos(self) -> Transform:
+        """Position of the label at its fixed distance from the bar; keeps the width of the slot."""
+        cax = self.cbar.ax
+        return cax.transAxes + ScaledTranslation(self.label_distance / 72, 0, cax.figure.dpi_scale_trans)
 
 
 @dataclass(kw_only=True)
@@ -333,12 +339,12 @@ class TrackSchematic:
         # Before the colorbars, which are then placed between the plot and the buttons.
         panel = _dof_panel(ax) if has_dof_buttons else None
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
-        dof_artists = self._draw_static(ax, slots)
+        blocks, dof_artists = self._draw_static(ax, slots)
         window_artists = self._draw_window(ax, x_range)
         if has_slider:
             self._add_scroll(ax, x_range, window_artists)
         if has_dof_buttons:
-            self._add_dof_buttons(ax, panel, slots, dof_artists)
+            self._add_dof_buttons(ax, panel, slots, blocks, dof_artists)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -347,10 +353,11 @@ class TrackSchematic:
         ax.set_xlabel('Track position [m]')
         return ax
 
-    def _draw_static(self, ax, slots=None) -> list:
+    def _draw_static(self, ax, slots=None) -> tuple[list, list]:
         """Draw everything that does not depend on the shown section.
 
-        Returns the artists that depend on the degree of freedom.
+        Returns the blocks of the support layers and the other artists that depend on the degree
+        of freedom.
         """
         l_track = self.track.l_track
         is_slab = isinstance(self.track, SlabSingleRailTrack)
@@ -358,7 +365,9 @@ class TrackSchematic:
         if self.bound is not None:
             _draw_boundary(ax, l_track, self.bound.l_bound)
         _draw_ground(ax, l_track)
-        dof_artists = self._draw_supports(ax, self.dof, slots)
+        # The blocks are the same in any degree of freedom, only their colors change.
+        blocks = [_draw_blocks(ax, layer) for layer in self._collect_layers(self.dof)]
+        dof_artists = self._draw_supports(ax, self.dof, blocks, slots)
         if is_slab:
             _draw_rigid_slab(ax, l_track)
         positions = self._positions
@@ -382,28 +391,29 @@ class TrackSchematic:
             lines.append((color, _draw_measurement(ax, post, color, length)))
         if lines:
             _post_label(ax, lines, rail_label)
-        return dof_artists
+        return blocks, dof_artists
 
-    def _draw_supports(self, ax, dof, slots=None) -> list:
-        """Draw the support layers with the properties of a degree of freedom.
+    def _draw_supports(self, ax, dof, blocks, slots=None) -> list:
+        """Color and label the blocks of the support layers with the properties of a DOF.
 
-        Returns the artists in the plot; the colorbars are drawn into the slots, if given.
+        Returns the labels and braces; the colorbars are drawn into the slots, if given.
         """
         layers = self._collect_layers(dof)
         artists = []
-        for layer in layers:
-            artists += _draw_layer(ax, layer)
+        for layer, layer_blocks in zip(layers, blocks, strict=True):
+            layer_blocks.set_facecolor(_tint(layer.color, _alphas(layer.values)))
+            artists.append(_label(ax, sum(layer.z) / 2, _layer_text(layer)))
         artists += _draw_braces(ax, layers)
         if slots is None:
             # Each new colorbar is placed between the plot and the previous ones; reversed order
             # puts the colorbars in the order of the layers (top layer next to the plot).
             for layer in reversed(layers):
                 if layer.varies:
-                    _draw_colorbar(ax, layer)
+                    _show_colorbar(_add_colorbar(ax, layer), layer)
         else:
             for layer in layers:
                 if layer.label in slots:
-                    _fill_slot(ax, slots[layer.label], layer)
+                    _fill_slot(slots[layer.label], layer)
         return artists
 
     def _reserve_dof_space(self, ax) -> dict:
@@ -413,8 +423,7 @@ class TrackSchematic:
         colorbar slot for each layer that varies in any of them, by layer name.
         """
         layers_by_dof = [self._collect_layers(dof) for dof in _DOF_PROPS]
-        for z, text in {(sum(layer.z) / 2, _layer_text(layer)) for layers in layers_by_dof for layer in layers}:
-            _hide(_label(ax, z, text))
+        _reserve_label_space(ax, layers_by_dof)
         varying = [[layer for layer in layers if layer.varies] for layers in layers_by_dof]
         if any(varying):
             for artist in _draw_brace(ax, _Z_BALLAST[0], _Z_PAD[1]):
@@ -422,16 +431,19 @@ class TrackSchematic:
 
         # Created like the colorbars, in reversed order (top layer next to the plot).
         names = {layer.label for layers in varying for layer in layers}
-        slots = {layer.label: _ColorbarSlot(ax=make_axes(ax, **_COLORBAR)[0])
+        slots = {layer.label: _ColorbarSlot(cbar=_add_colorbar(ax, layer, cax=make_axes(ax, **_COLORBAR)[0]))
                  for layer in reversed(layers_by_dof[0]) if layer.label in names}
         # Labels beyond the widest tick labels of all degrees of freedom
         for layers in varying:
             for layer in layers:
                 slot = slots[layer.label]
-                cbar = _draw_colorbar(ax, layer, cax=slot.ax)
-                slot.label_distance = max(slot.label_distance, _ticklabel_extent(cbar.ax) + _COLORBAR_LABEL_PAD)
-                slot.label = cbar.ax.get_ylabel()
-                slot.ax.clear()
+                _show_colorbar(slot.cbar, layer)
+                slot.label_distance = max(slot.label_distance, _ticklabel_extent(slot.cbar.ax) + _COLORBAR_LABEL_PAD)
+        # A rotated line of text: the placeholder is as wide as the label in any degree of freedom.
+        for slot in slots.values():
+            cax = slot.cbar.ax
+            slot.placeholder = cax.text(1, 0.5, cax.get_ylabel(), transform=slot.label_pos, rotation=90,
+                                        rotation_mode='anchor', ha='center', va='top', fontsize='small', color='none')
         return slots
 
     def _draw_window(self, ax, x_range) -> list:
@@ -481,7 +493,7 @@ class TrackSchematic:
         # The canvas keeps this callback, and with it the slider, alive.
         ax.figure.canvas.mpl_connect('scroll_event', on_wheel)
 
-    def _add_dof_buttons(self, ax, panel, slots, dof_artists):
+    def _add_dof_buttons(self, ax, panel, slots, blocks, dof_artists):
         """Add buttons that switch the degree of freedom of the shown support properties."""
         from matplotlib.widgets import RadioButtons
 
@@ -492,7 +504,7 @@ class TrackSchematic:
         def show(dof):
             for artist in dof_artists:
                 artist.remove()
-            dof_artists[:] = self._draw_supports(ax, dof, slots)
+            dof_artists[:] = self._draw_supports(ax, dof, blocks, slots)
             ax.figure.canvas.draw_idle()
 
         buttons.on_clicked(show)
@@ -605,7 +617,8 @@ def _alphas(values) -> np.ndarray:
 
 
 def _tint(color, alpha) -> np.ndarray:
-    """Return the opaque mix of a color with white (alpha=1: pure color)."""
+    """Return the opaque mix of a color with white (alpha=1: pure color), also for many alphas."""
+    alpha = np.asarray(alpha)[..., np.newaxis]
     return np.array(to_rgb(color)) * alpha + (1 - alpha)
 
 
@@ -633,6 +646,23 @@ def _hide(artist):
     artist.set_color('none')
     if hasattr(artist, 'set_bbox'):
         artist.set_bbox(None)
+
+
+def _reserve_label_space(ax, layers_by_dof):
+    """Add an invisible label per layer that keeps the space of its labels in any DOF."""
+    texts = {}  # label texts of each layer by its height
+    for layers in layers_by_dof:
+        for layer in layers:
+            texts.setdefault(sum(layer.z) / 2, set()).add(_layer_text(layer))
+    # All labels of a layer start with its name: the widest one (on a tie the one with the value
+    # line) covers the others.
+    for z, candidates in texts.items():
+        labels = [_label(ax, z, text) for text in candidates]
+        widest = max(labels, key=lambda label: tuple(label.get_window_extent().size))
+        for label in labels:
+            if label is not widest:
+                label.remove()
+        _hide(widest)
 
 
 def _post_label(ax, lines, rail_label):
@@ -682,13 +712,13 @@ def _draw_ground(ax, l_track):
     ax.hlines(0, 0, l_track, colors='k', linewidth=1.5)
 
 
-def _draw_layer(ax, layer) -> list:
-    """Draw a support layer and its label; return both."""
-    height = layer.z[1] - layer.z[0]
-    rects = [Rectangle((x - w / 2, layer.z[0]), w, height) for x, w in zip(layer.x, layer.width, strict=True)]
-    colors = [_tint(layer.color, alpha) for alpha in _alphas(layer.values)]
-    blocks = ax.add_collection(PatchCollection(rects, facecolors=colors, edgecolors='none'))
-    return [blocks, _label(ax, sum(layer.z) / 2, _layer_text(layer))]
+def _draw_blocks(ax, layer) -> PolyCollection:
+    """Draw the blocks of a support layer without colors and return them."""
+    x0, x1 = layer.x - layer.width / 2, layer.x + layer.width / 2
+    z0, z1 = (np.full(layer.x.shape, z) for z in layer.z)
+    # Corners of all blocks at once, shape (blocks, 4, 2)
+    corners = np.stack([np.column_stack((x0, x1, x1, x0)), np.column_stack((z0, z0, z1, z1))], axis=-1)
+    return ax.add_collection(PolyCollection(corners, edgecolors='none'))
 
 
 def _layer_text(layer) -> str:
@@ -845,20 +875,17 @@ def _dof_panel(ax):
     return panel
 
 
-def _fill_slot(ax, slot, layer):
-    """Draw the colorbar of a layer into its slot if the layer varies, else keep only the space."""
-    cax = slot.ax
-    cax.clear()
-    # The label at a fixed distance from the bar keeps the width of the slot.
-    label_pos = cax.transAxes + ScaledTranslation(slot.label_distance / 72, 0, ax.figure.dpi_scale_trans)
+def _fill_slot(slot, layer):
+    """Show the colorbar of a layer in its slot if the layer varies, else keep only the space."""
+    cax = slot.cbar.ax
     if layer.varies:
+        _show_colorbar(slot.cbar, layer)
+        cax.yaxis.set_label_coords(1, 0.5, transform=slot.label_pos)
         cax.set_axis_on()
-        _draw_colorbar(ax, layer, cax=cax)
-        cax.yaxis.set_label_coords(1, 0.5, transform=label_pos)
     else:
-        cax.set_axis_off()
-        cax.text(1, 0.5, slot.label, transform=label_pos, rotation=90, rotation_mode='anchor', ha='center',
-                 va='top', fontsize='small', color='none')
+        cax.set_axis_off()  # The placeholder keeps the space of the label.
+    slot.cbar.solids.set_visible(layer.varies)
+    slot.placeholder.set_visible(not layer.varies)
 
 
 def _ticklabel_extent(cax) -> float:
@@ -868,17 +895,23 @@ def _ticklabel_extent(cax) -> float:
     return (max(ends, default=right) - right) * 72 / cax.figure.dpi
 
 
-def _draw_colorbar(ax, layer, cax=None):
-    """Add and return a vertical colorbar with the values of a varying layer.
+def _add_colorbar(ax, layer, cax=None) -> Colorbar:
+    """Add and return an empty vertical colorbar in the colors of a layer.
 
     The colorbar is placed right of the plot or drawn into the given axes.
     """
-    vmin, vmax = layer.values.min(), layer.values.max()
     # Same colors as the blocks of the layer.
     cmap = LinearSegmentedColormap.from_list('layer', [_tint(layer.color, alpha) for alpha in _ALPHA_RANGE])
-    mappable = ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap)
-    cbar = ax.figure.colorbar(mappable, cax=cax) if cax is not None else ax.figure.colorbar(mappable, ax=ax,
+    mappable = ScalarMappable(cmap=cmap)
+    return ax.figure.colorbar(mappable, cax=cax) if cax is not None else ax.figure.colorbar(mappable, ax=ax,
                                                                                              **_COLORBAR)
+
+
+def _show_colorbar(cbar, layer):
+    """Show the values of a varying layer in its colorbar."""
+    vmin, vmax = layer.values.min(), layer.values.max()
+    # A new norm redraws the colorbar and resets its ticks and their format.
+    cbar.mappable.set_norm(Normalize(vmin, vmax))
 
     distinct = np.unique(layer.values)
     if distinct.size <= _MAX_DISTINCT_TICKS:
@@ -888,4 +921,3 @@ def _draw_colorbar(ax, layer, cax=None):
     unit = EngFormatter.ENG_PREFIXES[exponent] + layer.unit
     cbar.set_label(f'{layer.label}: {layer.prop}' + (f' [{unit}]' if unit else ''), fontsize='small')
     cbar.ax.tick_params(labelsize='small')
-    return cbar
