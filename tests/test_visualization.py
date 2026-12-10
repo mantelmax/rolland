@@ -8,7 +8,8 @@ import matplotlib as mpl
 import numpy as np
 import pytest
 from matplotlib.backend_bases import MouseEvent
-from matplotlib.collections import PatchCollection
+from matplotlib.collections import PolyCollection
+from matplotlib.colorbar import Colorbar
 from matplotlib.colors import same_color
 from matplotlib.offsetbox import AnnotationBbox, VPacker
 
@@ -139,8 +140,8 @@ def texts(ax):
 
 
 def colorbar_axes(ax):
-    """Return the colorbar axes of the figure."""
-    return [a for a in ax.figure.axes if a.get_ylabel()]
+    """Return the shown colorbar axes of the figure."""
+    return [a for a in ax.figure.axes if a.get_ylabel() and a.axison]
 
 
 def scroll(ax, button, times=1):
@@ -249,7 +250,7 @@ def test_component_names(request, track_fixture, expected):
 def test_equal_blocks(varied_ballasted):
     """All support blocks have the same width and do not touch at the smallest spacing."""
     ax = TrackSchematic(track=varied_ballasted).plot()
-    widths = [path.get_extents().width for coll in ax.collections if isinstance(coll, PatchCollection)
+    widths = [path.get_extents().width for coll in ax.collections if isinstance(coll, PolyCollection)
               for path in coll.get_paths()]
     assert len(widths) == 3 * len(varied_ballasted.mount_prop)
     np.testing.assert_allclose(widths, widths[0])
@@ -259,7 +260,7 @@ def test_equal_blocks(varied_ballasted):
 def test_higher_value_is_darker(varied_ballasted):
     """Blocks with a higher value are drawn darker."""
     ax = TrackSchematic(track=varied_ballasted).plot()
-    pads = next(coll for coll in ax.collections if isinstance(coll, PatchCollection))  # Top layer first
+    pads = next(coll for coll in ax.collections if isinstance(coll, PolyCollection))  # Top layer first
     first, second = pads.get_facecolors()[:2, :3].sum(axis=1)
     assert PAD_STIFFNESSES[0] < PAD_STIFFNESSES[1]
     assert second < first
@@ -641,6 +642,31 @@ def test_dof_buttons_switch_properties(varied_ballasted):
     click_dof(ax, 'z')
     assert len(ax.get_children()) == n_children
     assert len(colorbar_axes(ax)) == 2
+
+
+def test_dof_buttons_recolor_blocks(varied_ballasted):
+    """Switching recolors the existing blocks: equal lateral pad stiffnesses give equal colors."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    pads = next(coll for coll in ax.collections if isinstance(coll, PolyCollection))  # Top layer first
+    varied = pads.get_facecolors().copy()
+
+    click_dof(ax, 'y')
+    assert np.ptp(pads.get_facecolors(), axis=0).max() == 0
+    click_dof(ax, 'z')
+    np.testing.assert_allclose(pads.get_facecolors(), varied)
+    assert sum(isinstance(coll, PolyCollection) for coll in ax.collections) == 3
+
+
+def test_dof_buttons_reuse_colorbars(varied_ballasted):
+    """Switching updates the colorbars instead of keeping replaced ones alive."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    gc.collect()
+    n_colorbars = sum(isinstance(obj, Colorbar) for obj in gc.get_objects())
+
+    for dof in ('y', 'z', 'y', 'z'):
+        click_dof(ax, dof)
+    gc.collect()
+    assert sum(isinstance(obj, Colorbar) for obj in gc.get_objects()) == n_colorbars
 
 
 def test_plot_keeps_width_when_switching(varied_ballasted):
