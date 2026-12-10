@@ -191,6 +191,12 @@ def rail_label(ax):
     return next(t for t in ax.texts if t.get_text().startswith('Rail'))
 
 
+def damping_profiles(ax):
+    """Return the damping profiles as (x, z) from left to right."""
+    lines = [line for line in ax.lines if same_color(line.get_color(), 'gray') and line.get_linestyle() == '-']
+    return sorted((line.get_data() for line in lines), key=lambda data: data[0].min())
+
+
 def with_positions(post_cls, x_eval):
     """Postprocessing instance without result, with the given measurement positions."""
     post = post_cls()
@@ -369,6 +375,70 @@ def test_boundary_labels_in_visible_domains(uniform_ballasted):
 
     left = TrackSchematic(track=uniform_ballasted, bound=bound).plot(x_range=(1.0, 5.0))
     assert texts(left).count(f'PML ({L_BOUND:g} m)') == 1
+
+
+def test_damping_profiles(uniform_ballasted):
+    """The damping profiles rise from the rail at the inner edges to the track ends.
+
+    Their height is proportional to the damping coefficient a (d / l_bound)^m at the distance d
+    from the inner edge.
+    """
+    bound = CFSPML(l_bound=L_BOUND, m=3.0)
+    ax = TrackSchematic(track=uniform_ballasted, bound=bound).plot(scroll=False, damping=True)
+    l_track = uniform_ballasted.l_track
+    domains = ((0.0, L_BOUND), (l_track - L_BOUND, l_track))
+    inner_edges = (L_BOUND, l_track - L_BOUND)
+    for (x, z), (x0, x1), inner in zip(damping_profiles(ax), domains, inner_edges, strict=True):
+        assert (x.min(), x.max()) == pytest.approx((x0, x1))  # Over the whole boundary domain
+        height = z - 2.95  # Above the top of the rail head
+        np.testing.assert_allclose(height / height.max(), (np.abs(x - inner) / L_BOUND) ** bound.m, atol=1e-12)
+
+
+def test_no_damping_profiles_by_default(uniform_ballasted):
+    """The damping profiles are only drawn on request."""
+    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND)).plot(scroll=False)
+    assert damping_profiles(ax) == []
+
+
+def test_damping_profiles_require_boundary(uniform_ballasted):
+    """The damping profiles cannot be drawn without boundary."""
+    with pytest.raises(ValueError, match='bound'):
+        TrackSchematic(track=uniform_ballasted).plot(damping=True)
+
+
+@pytest.mark.parametrize(('a', 'expected'), [(1e5, '$10^{5}$'), (2.5e5, r'$2.5 \cdot 10^{5}$')])
+def test_damping_label(uniform_ballasted, a, expected):
+    """The boundary labels give the maximum damping coefficient and the exponent of the profiles."""
+    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND, a=a)).plot(scroll=False,
+                                                                                         damping=True)
+    assert texts(ax).count(f'PML ({L_BOUND:g} m)\n$\\sigma_\\mathrm{{max}}$ = {expected} 1/s, $m$ = 7') == 2
+
+
+def test_damping_label_when_scrolling(uniform_ballasted):
+    """The boundary labels keep the damping values when the section is moved."""
+    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND)).plot(x_range=(3.0, 6.0),
+                                                                                     damping=True)
+    assert not [t for t in texts(ax) if t.startswith('PML')]
+    scroll(ax, 'up', times=50)  # To the track end
+    assert [t for t in texts(ax) if t.startswith('PML')] == [
+        f'PML ({L_BOUND:g} m)\n$\\sigma_\\mathrm{{max}}$ = $10^{{5}}$ 1/s, $m$ = 7']
+
+
+@pytest.mark.parametrize('excit', [None, GaussianImpulse(x_excit=5.0)])
+def test_damping_profiles_below_labels(uniform_ballasted, excit):
+    """The boundary labels stay above the damping profiles in the figure; it is taller instead."""
+    bound = CFSPML(l_bound=L_BOUND)
+    plain = TrackSchematic(track=uniform_ballasted, excit=excit, bound=bound).plot(scroll=False)
+    ax = TrackSchematic(track=uniform_ballasted, excit=excit, bound=bound).plot(scroll=False, damping=True)
+    ax.figure.canvas.draw()
+    top = ax.transData.transform((0, max(z.max() for _, z in damping_profiles(ax))))[1]
+    labels = [t for t in ax.texts if t.get_text().startswith('PML')]
+    assert len(labels) == 2
+    for label in labels:
+        extent = label.get_window_extent()
+        assert extent.y0 > top
+        assert extent.y1 <= ax.figure.bbox.y1
+    assert ax.figure.get_figheight() > plain.figure.get_figheight()
 
 
 @pytest.mark.parametrize(('force_dir', 'expected'), [('vertical', '$F_z$'), ('lateral', '$F_y$')])

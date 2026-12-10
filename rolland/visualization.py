@@ -37,6 +37,7 @@ from .track import (
 _Z_TOP = 3.1
 _Z_TOP_EXCIT = 4.3  # upper limit if an excitation is shown
 _Z_LABEL_ROW = 0.35  # additional space at the top for the boundary labels
+_Z_LABEL_LINE = 0.2  # additional space for the second line of the boundary labels
 _Z_BOTTOM = -1.1  # lower limit if spacings are labeled, otherwise just below the ground
 _Z_GROUND = -0.25
 _Z_BOTTOM_GROUND = _Z_GROUND - 0.15  # lower limit just below the ground
@@ -46,6 +47,9 @@ _Z_SLEEPER = (1.0, 1.5)
 _Z_PAD = (1.75, 2.25)
 _Z_RAIL = (2.5, 2.55, 2.8, 2.95)  # bottom of foot, foot/web, web/head, top of head
 _Z_NODES = (_Z_RAIL[1] + _Z_RAIL[2]) / 2  # grid nodes in the middle of the rail web
+_Z_DAMPING = 1.0  # height of the damping profiles above the rail at the track ends
+_Z_DAMPING_GAP = 0.1  # space between the damping profiles and the boundary labels
+_DAMPING_SAMPLES = 200  # points per damping profile
 
 # New figures keep the scale of the vertical layout: more vertical range makes them taller.
 _FIG_SIZE = (12, 4)  # size for the range _Z_BOTTOM_GROUND … _Z_TOP [inch]
@@ -187,6 +191,8 @@ class TrackSchematic:
     drawn as force arrow (vertical) or force symbol (lateral) at its position. A moving
     excitation is drawn as wheel at its start position, the end of the left boundary domain,
     together with its velocity. The boundary domains (PML) at both track ends are shaded.
+    Optionally, their damping profiles are drawn above the rail, rising from the inner edge of
+    each boundary domain towards the track end.
 
     Likewise, the grid nodes and the measurement positions of postprocessing results can be
     shown. The nodes are drawn at their positions in the simulation as dots on the rail, in
@@ -254,6 +260,10 @@ class TrackSchematic:
     >>> schematic = TrackSchematic(track=track, excit=GaussianImpulse(x_excit=50.0), bound=CFSPML())
     >>> ax = schematic.plot(scroll=False)
 
+    With the damping profiles of the boundary domains:
+
+    >>> ax = schematic.plot(scroll=False, damping=True)
+
     With grid nodes and the measurement positions of a track decay rate:
 
     >>> from rolland.postprocessing import TrackDecayRate
@@ -304,7 +314,7 @@ class TrackSchematic:
             msg = 'The track response has no fixed position (moving excitation or analytical result).'
             raise ValueError(msg)
 
-    def plot(self, ax=None, x_range=None, scroll=True, hover=True):
+    def plot(self, ax=None, x_range=None, scroll=True, hover=True, damping=False):
         """Plot the schematic of the track.
 
         Parameters
@@ -325,6 +335,11 @@ class TrackSchematic:
             If True and ``scroll`` is True, hovering over a support block shows all values of its
             component (e.g. of a pad) next to it; the property represented by the color
             intensity is marked.
+        damping : bool, default=False
+            If True, the damping profiles of the boundary domains are drawn above the rail. Their
+            height is proportional to the damping coefficient, which rises from zero at the inner
+            edge of a boundary domain to its maximum at the track end; the boundary labels give
+            the maximum and the polynomial exponent. Requires ``bound``.
 
         Returns
         -------
@@ -336,6 +351,9 @@ class TrackSchematic:
         except ImportError as e:
             msg = 'matplotlib is required for plotting.'
             raise ImportError(msg) from e
+        if damping and self.bound is None:
+            msg = 'A boundary (bound) is required to show the damping profiles.'
+            raise ValueError(msg)
 
         l_track = self.track.l_track
         if x_range is None:
@@ -344,7 +362,7 @@ class TrackSchematic:
         has_slider = scroll and x_range[1] - x_range[0] < l_track
         has_dof_buttons = scroll and self._dof_dependent
 
-        z_bottom, z_top = self._z_limits
+        z_bottom, z_top = self._z_limits(damping)
         if ax is None:
             width = _FIG_SIZE[0] + (_FIG_WIDTH_DOF if has_dof_buttons else 0)
             height = _FIG_SIZE[1] + _FIG_HEIGHT_PER_Z * (z_top - z_bottom - (_Z_TOP - _Z_BOTTOM_GROUND))
@@ -356,10 +374,10 @@ class TrackSchematic:
         # Before the colorbars, which are then placed between the plot and the buttons.
         panel = _dof_panel(ax) if has_dof_buttons else None
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
-        blocks, dof_artists = self._draw_static(ax, slots)
-        window_artists = self._draw_window(ax, x_range)
+        blocks, dof_artists = self._draw_static(ax, slots, damping)
+        window_artists = self._draw_window(ax, x_range, damping)
         if has_slider:
-            self._add_scroll(ax, x_range, window_artists)
+            self._add_scroll(ax, x_range, window_artists, damping)
         buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
         if scroll and hover:
             self._add_hover(ax, buttons)
@@ -371,7 +389,7 @@ class TrackSchematic:
         ax.set_xlabel('Track position [m]')
         return ax
 
-    def _draw_static(self, ax, slots=None) -> tuple[list, list]:
+    def _draw_static(self, ax, slots=None, damping=False) -> tuple[list, list]:
         """Draw everything that does not depend on the shown section.
 
         Returns the blocks of the support layers and the other artists that depend on the degree
@@ -381,7 +399,7 @@ class TrackSchematic:
         is_slab = isinstance(self.track, SlabSingleRailTrack)
 
         if self.bound is not None:
-            _draw_boundary(ax, l_track, self.bound.l_bound)
+            _draw_boundary(ax, l_track, self.bound, damping)
         _draw_ground(ax, l_track)
         # The blocks are the same in any degree of freedom, only their colors change.
         blocks = [_draw_blocks(ax, layer) for layer in self._collect_layers(self.dof)]
@@ -464,7 +482,7 @@ class TrackSchematic:
                                         rotation_mode='anchor', ha='center', va='top', fontsize='small', color='none')
         return slots
 
-    def _draw_window(self, ax, x_range) -> list:
+    def _draw_window(self, ax, x_range, damping=False) -> list:
         """Draw the elements that depend on the shown section and return them."""
         artists = []
         positions = self._positions
@@ -479,10 +497,10 @@ class TrackSchematic:
             border = self.discr.bound_dom.border[0] if self.bound is not None else (0, 0)
             artists += _draw_nodes(ax, self._nodes, border, x_range)
         if self.bound is not None:
-            artists += _label_boundary(ax, self.track.l_track, self.bound.l_bound, x_range)
+            artists += _label_boundary(ax, self.track.l_track, self.bound, x_range, damping)
         return artists
 
-    def _add_scroll(self, ax, x_range, window_artists):
+    def _add_scroll(self, ax, x_range, window_artists, damping=False):
         """Add a slider and mouse wheel control that move the shown section along the track."""
         from matplotlib.widgets import Slider
 
@@ -493,7 +511,7 @@ class TrackSchematic:
         def show(start):
             for artist in window_artists:
                 artist.remove()
-            window_artists[:] = self._draw_window(ax, (start, start + width))
+            window_artists[:] = self._draw_window(ax, (start, start + width), damping)
             ax.set_xlim(start, start + width)
             slider.valtext.set_text(f'{start:.1f} … {start + width:.1f} m')
             ax.figure.canvas.draw_idle()
@@ -588,14 +606,17 @@ class TrackSchematic:
             return np.array(sorted(self.track.mount_prop))
         return None
 
-    @property
-    def _z_limits(self):
+    def _z_limits(self, damping=False):
         """Lower and upper limit of the vertical layout."""
         positions = self._positions
         spacing_dims = positions is not None and _spacings_vary(np.diff(positions))  # below the ground
         # Space above the rail for the force or measurement arrows and for the boundary labels
         z_top = _Z_TOP if self.excit is None and not self._posts else _Z_TOP_EXCIT
         if self.bound is not None:
+            if damping:
+                # The damping profiles lie beside the arrows (in the boundary domains), below the
+                # labels with their second line.
+                z_top = max(z_top, _Z_RAIL[-1] + _Z_DAMPING + _Z_DAMPING_GAP) + _Z_LABEL_LINE
             z_top += _Z_LABEL_ROW
         return (_Z_BOTTOM if spacing_dims else _Z_BOTTOM_GROUND), z_top
 
@@ -810,24 +831,53 @@ def _boundary_domains(l_track, l_bound):
     return ((0.0, l_bound), (l_track - l_bound, l_track))
 
 
-def _draw_boundary(ax, l_track, l_bound):
-    """Shade the boundary domains at both track ends."""
+def _draw_boundary(ax, l_track, bound, damping=False):
+    """Shade the boundary domains at both track ends, optionally with their damping profiles."""
+    l_bound = bound.l_bound
     for x0, x1 in _boundary_domains(l_track, l_bound):
         ax.axvspan(x0, x1, facecolor='gray', alpha=0.15, edgecolor='none', zorder=0)
     for inner in (l_bound, l_track - l_bound):
         ax.axvline(inner, color='gray', linestyle='-.', linewidth=0.8, zorder=0)
+    if damping:
+        _draw_damping(ax, l_track, bound)
 
 
-def _label_boundary(ax, l_track, l_bound, x_range) -> list:
+def _draw_damping(ax, l_track, bound):
+    """Draw the damping profiles above the rail, rising towards the track ends.
+
+    The height is proportional to the damping coefficient sigma = a (d / l_bound)^m, with the
+    distance d from the inner edge of the boundary domain; it reaches _Z_DAMPING at the track end.
+    """
+    depth = np.linspace(0, bound.l_bound, _DAMPING_SAMPLES)
+    z = _Z_RAIL[-1] + _Z_DAMPING * (depth / bound.l_bound) ** bound.m
+    for x in (bound.l_bound - depth, l_track - bound.l_bound + depth):
+        ax.fill_between(x, _Z_RAIL[-1], z, facecolor='gray', alpha=0.3, edgecolor='none')
+        ax.plot(x, z, color='gray', linewidth=1.2)
+
+
+def _label_boundary(ax, l_track, bound, x_range, damping=False) -> list:
     """Label the visible parts of the boundary domains and return the labels."""
+    text = f'PML ({bound.l_bound:g} m)'
+    if damping:
+        text += f'\n$\\sigma_\\mathrm{{max}}$ = {_sci(bound.a)} 1/s, $m$ = {bound.m:g}'
     labels = []
-    for x0, x1 in _boundary_domains(l_track, l_bound):
+    for x0, x1 in _boundary_domains(l_track, bound.l_bound):
         lo, hi = max(x0, x_range[0]), min(x1, x_range[1])
         if lo < hi:
             # Inside the axes (top edge), so that an axes title does not overlap.
-            labels.append(ax.text((lo + hi) / 2, 0.98, f'PML ({l_bound:g} m)', transform=ax.get_xaxis_transform(),
-                                  ha='center', va='top', fontsize='small'))
+            labels.append(ax.text((lo + hi) / 2, 0.98, text, transform=ax.get_xaxis_transform(), ha='center',
+                                  va='top', fontsize='small'))
     return labels
+
+
+def _sci(value) -> str:
+    """Format a value in scientific notation (mathtext), e.g. '10^5' or '2.5·10^5'."""
+    mantissa, exponent = f'{value:.3e}'.split('e')
+    mantissa, exponent = mantissa.rstrip('0').rstrip('.'), int(exponent)
+    if exponent == 0:
+        return mantissa
+    power = f'10^{{{exponent}}}'
+    return f'${power}$' if mantissa == '1' else f'${mantissa} \\cdot {power}$'
 
 
 def _draw_ground(ax, l_track):
