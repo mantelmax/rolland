@@ -10,13 +10,16 @@ from dataclasses import dataclass
 from itertools import groupby
 
 import numpy as np
+from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.collections import PatchCollection
+from matplotlib.colorbar import make_axes
 from matplotlib.colors import LinearSegmentedColormap, Normalize, to_rgb
 from matplotlib.offsetbox import AnnotationBbox, DrawingArea, HPacker, TextArea, VPacker
 from matplotlib.patches import Circle, PathPatch, Rectangle
 from matplotlib.path import Path
 from matplotlib.ticker import EngFormatter, FuncFormatter
+from matplotlib.transforms import ScaledTranslation
 
 from .boundary import CFSPML
 from .domainsetup import DomSetup
@@ -47,6 +50,7 @@ _Z_NODES = (_Z_RAIL[1] + _Z_RAIL[2]) / 2  # grid nodes in the middle of the rail
 _FIG_SIZE = (12, 4)  # size for the range _Z_BOTTOM_GROUND … _Z_TOP [inch]
 _FIG_HEIGHT_PER_Z = 1.0  # additional height per additional unit of vertical range [inch]
 _FIG_HEIGHT_SCROLL = 0.5  # additional height for the slider [inch]
+_FIG_WIDTH_DOF = 0.8  # additional width for the buttons of the degrees of freedom [inch]
 
 # Rail parts as (bottom, top, colors from bottom to top).
 _RAIL_PARTS = (
@@ -61,6 +65,8 @@ _SCROLL_WINDOW = 10.0  # default width of the shown section when scrolling [m]
 _SCROLL_STEP = 0.1  # shift per mouse wheel step relative to the section width
 
 _BLOCK_WIDTH = 0.6  # width of the support blocks relative to the smallest mounting distance
+_COLORBAR = {'location': 'right', 'shrink': 0.8, 'aspect': 15, 'pad': 0.02}  # placement of the colorbars
+_COLORBAR_LABEL_PAD = 4  # distance of a colorbar label from the widest tick labels in points
 _MAX_DISTINCT_TICKS = 4  # colorbar ticks at the occurring values if there are at most this many
 _PREFIX_MIN = 1e3  # smallest value written with SI prefix
 
@@ -68,11 +74,25 @@ _COLORS = {'pad': 'blue', 'sleeper': '#fb3199', 'ballast': 'gray'}
 _ALPHA_RANGE = (0.2, 1.0)  # color intensity for the lowest and highest value of a varying property
 _ALPHA_CONST = 0.5  # color intensity of a property without variation
 
+# Support properties of each degree of freedom as (pad, sleeper or slab, ballast).
+_DOF_PROPS = {
+    'z': ('sp_z', 'ms', 'sb_z'),
+    'y': ('sp_y', 'ms', 'sb_y'),
+    'x': ('sp_x', 'ms', 'sb_x'),
+    'xr': ('sp_xr', 'Is_x', 'sb_xr'),
+    'yr': ('sp_yr', 'Is_y', 'sb_yr'),
+    'zr': ('sp_zr', 'Is_z', 'sb_zr'),
+}
+# Size of the button panel right of the plot, relative to the plot (as for a colorbar).
+_DOF_PANEL = {'fraction': 0.05, 'shrink': 0.9, 'aspect': 3.5}
+
 # Units of common properties as (discrete support, continuous support).
 _UNITS = {
     **dict.fromkeys(('sp_x', 'sp_y', 'sp_z', 'sb_x', 'sb_y', 'sb_z'), ('N/m', 'N/m²')),
+    **dict.fromkeys(('sp_xr', 'sp_yr', 'sp_zr', 'sb_xr', 'sb_yr', 'sb_zr'), ('Nm/rad', 'Nm/rad/m')),
     **dict.fromkeys(('dp_x', 'dp_y', 'dp_z', 'db_x', 'db_y', 'db_z'), ('Ns/m', 'Ns/m²')),
     'ms': ('kg', 'kg/m'),
+    **dict.fromkeys(('Is_x', 'Is_y', 'Is_z'), ('m⁴', 'm⁴/m')),
     'wdthp': ('m', 'm'),
     'wdths': ('m', 'm'),
 }
@@ -124,6 +144,15 @@ class _Layer:
         return not np.isclose(self.values.min(), self.values.max())
 
 
+@dataclass
+class _ColorbarSlot:
+    """Colorbar axes of a layer that keeps its width when the degree of freedom is switched."""
+
+    ax: Axes
+    label_distance: float = 0.0  # distance of the label from the bar, beyond all tick labels [points]
+    label: str = ''  # a label of the colorbar, which an unused slot keeps invisibly
+
+
 @dataclass(kw_only=True)
 class TrackSchematic:
     r"""Schematic side view of a track.
@@ -131,8 +160,9 @@ class TrackSchematic:
     Shows the rail and the support layers of the track (pads, sleepers or slab, ballast).
     Discrete support components are drawn as blocks of equal size at the mounting positions;
     their actual dimensions are not shown. The color intensity of each support layer
-    represents the value of a selectable property, e.g. the vertical pad stiffness. Darker
-    colors correspond to higher values. If a property varies along the track, a colorbar
+    represents the value of a property of a selectable degree of freedom, e.g. the vertical
+    pad stiffness, or of any other selected property. Darker colors correspond to higher
+    values. If a property varies along the track, a colorbar
     shows its values and a brace marks the varying layers; otherwise, the value is given
     next to the layer. Varying sleeper spacings are dimensioned below the ground.
 
@@ -165,23 +195,37 @@ class TrackSchematic:
         Domain setup whose grid nodes are shown.
     post : TrackResponse or TrackDecayRate or list of them, optional
         Postprocessing instance(s) whose measurement positions are shown.
-    pad_prop : str, default='sp_z'
-        Pad property represented by the color intensity of the pads.
-    sleeper_prop : str, default='ms'
-        Sleeper (or slab) property represented by the color intensity of the sleepers.
-    ballast_prop : str, default='sb_z'
-        Ballast property represented by the color intensity of the ballast.
+    dof : {'z', 'y', 'x', 'xr', 'yr', 'zr'}, default='z'
+        Degree of freedom whose support properties are represented by the color intensities:
+        translation in z (vertical), y (lateral) or x (longitudinal) direction, or rotation
+        about the x-, y- or z-axis. A translation shows the pad and ballast stiffnesses and the
+        sleeper mass (e.g. ``sp_z``, ``ms``, ``sb_z``), a rotation the rotational stiffnesses
+        and the moment of inertia of the sleeper (e.g. ``sp_xr``, ``Is_x``, ``sb_xr``).
+    pad_prop : str, optional
+        Pad property represented by the color intensity of the pads, instead of the one
+        given by ``dof``.
+    sleeper_prop : str, optional
+        Sleeper (or slab) property represented by the color intensity of the sleepers,
+        instead of the one given by ``dof``.
+    ballast_prop : str, optional
+        Ballast property represented by the color intensity of the ballast, instead of the
+        one given by ``dof``.
 
     Example
     --------
     >>> from rolland.visualization import TrackSchematic
 
     >>> schematic = TrackSchematic(track=track)  # track: any track instance
-    >>> ax = schematic.plot(x_range=(0, 10))
+    >>> ax = schematic.plot()
 
-    Section that can be moved along the track (interactive backends only):
+    The 10 m section can be moved along the track and the degree of freedom can be switched
+    (interactive backends only). Whole track without slider and buttons:
 
-    >>> ax = schematic.plot(x_range=(0, 10), scroll=True)
+    >>> ax = schematic.plot(scroll=False)
+
+    Lateral stiffnesses:
+
+    >>> ax = TrackSchematic(track=track, dof='y').plot()
 
     With excitation and boundary domains:
 
@@ -189,7 +233,7 @@ class TrackSchematic:
     >>> from rolland.excitation import GaussianImpulse
 
     >>> schematic = TrackSchematic(track=track, excit=GaussianImpulse(x_excit=50.0), bound=CFSPML())
-    >>> ax = schematic.plot()
+    >>> ax = schematic.plot(scroll=False)
 
     With grid nodes and the measurement positions of a track decay rate:
 
@@ -205,12 +249,16 @@ class TrackSchematic:
     bound: CFSPML | None = None
     discr: DomSetup | None = None
     post: TrackResponse | TrackDecayRate | list | None = None
-    pad_prop: str = 'sp_z'
-    sleeper_prop: str = 'ms'
-    ballast_prop: str = 'sb_z'
+    dof: str = 'z'
+    pad_prop: str | None = None
+    sleeper_prop: str | None = None
+    ballast_prop: str | None = None
 
     def __post_init__(self):
         """Check that everything to be shown is supported and belongs to the track."""
+        if self.dof not in _DOF_PROPS:
+            msg = f"Unknown degree of freedom '{self.dof}'. Choose from {', '.join(_DOF_PROPS)}."
+            raise ValueError(msg)
         if self.excit is not None:
             if not isinstance(self.excit, (GaussianImpulse, RandomForce)):
                 msg = f'Showing an excitation of type {type(self.excit).__name__} is not supported.'
@@ -237,7 +285,7 @@ class TrackSchematic:
             msg = 'The track response has no fixed position (moving excitation or analytical result).'
             raise ValueError(msg)
 
-    def plot(self, ax=None, x_range=None, scroll=False):
+    def plot(self, ax=None, x_range=None, scroll=True):
         """Plot the schematic of the track.
 
         Parameters
@@ -246,13 +294,14 @@ class TrackSchematic:
             Existing axes to plot on. If None, a new figure is created; it is taller if more is
             shown above or below the track (e.g. an excitation).
         x_range : tuple[float, float], optional
-            Section of the track to be shown :math:`[m]`. If None, the whole track is shown,
-            or a 10 m section if ``scroll`` is True.
-        scroll : bool, default=False
+            Section of the track to be shown :math:`[m]`. If None, a 10 m section at the start of
+            the track is shown, or the whole track if ``scroll`` is False.
+        scroll : bool, default=True
             If True, the shown section can be moved along the track with a slider below the
-            plot or with the mouse wheel. Requires an interactive matplotlib backend (e.g. a
-            separate plot window or ``%matplotlib widget`` in Jupyter). Static outputs only
-            show the initial section.
+            plot or with the mouse wheel, and buttons right of the plot switch the degree of
+            freedom of the shown support properties (unless all of them are given explicitly).
+            Requires an interactive matplotlib backend (e.g. a separate plot window or
+            ``%matplotlib widget`` in Jupyter). Static outputs only show the initial state.
 
         Returns
         -------
@@ -265,22 +314,31 @@ class TrackSchematic:
             msg = 'matplotlib is required for plotting.'
             raise ImportError(msg) from e
 
+        l_track = self.track.l_track
+        if x_range is None:
+            x_range = (0.0, min(_SCROLL_WINDOW, l_track)) if scroll else (0.0, l_track)
+        # No slider if the whole track is shown anyway, no buttons if nothing shown depends on them
+        has_slider = scroll and x_range[1] - x_range[0] < l_track
+        has_dof_buttons = scroll and self._dof_dependent
+
         z_bottom, z_top = self._z_limits
         if ax is None:
+            width = _FIG_SIZE[0] + (_FIG_WIDTH_DOF if has_dof_buttons else 0)
             height = _FIG_SIZE[1] + _FIG_HEIGHT_PER_Z * (z_top - z_bottom - (_Z_TOP - _Z_BOTTOM_GROUND))
-            fig, ax = plt.subplots(figsize=(_FIG_SIZE[0], height + (_FIG_HEIGHT_SCROLL if scroll else 0)),
+            fig, ax = plt.subplots(figsize=(width, height + (_FIG_HEIGHT_SCROLL if has_slider else 0)),
                                    layout='constrained')
             # Extra padding: the layout does not account for the frames of the labels.
             fig.get_layout_engine().set(w_pad=0.1)
 
-        l_track = self.track.l_track
-        if x_range is None:
-            x_range = (0.0, min(_SCROLL_WINDOW, l_track)) if scroll else (0.0, l_track)
-
-        self._draw_static(ax)
+        # Before the colorbars, which are then placed between the plot and the buttons.
+        panel = _dof_panel(ax) if has_dof_buttons else None
+        slots = self._reserve_dof_space(ax) if has_dof_buttons else None
+        dof_artists = self._draw_static(ax, slots)
         window_artists = self._draw_window(ax, x_range)
-        if scroll and x_range[1] - x_range[0] < l_track:
+        if has_slider:
             self._add_scroll(ax, x_range, window_artists)
+        if has_dof_buttons:
+            self._add_dof_buttons(ax, panel, slots, dof_artists)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -289,17 +347,18 @@ class TrackSchematic:
         ax.set_xlabel('Track position [m]')
         return ax
 
-    def _draw_static(self, ax):
-        """Draw everything that does not depend on the shown section."""
+    def _draw_static(self, ax, slots=None) -> list:
+        """Draw everything that does not depend on the shown section.
+
+        Returns the artists that depend on the degree of freedom.
+        """
         l_track = self.track.l_track
         is_slab = isinstance(self.track, SlabSingleRailTrack)
-        layers = self._collect_layers()
 
         if self.bound is not None:
             _draw_boundary(ax, l_track, self.bound.l_bound)
         _draw_ground(ax, l_track)
-        for layer in layers:
-            _draw_layer(ax, layer)
+        dof_artists = self._draw_supports(ax, self.dof, slots)
         if is_slab:
             _draw_rigid_slab(ax, l_track)
         positions = self._positions
@@ -311,7 +370,6 @@ class TrackSchematic:
             grid = self.discr.grid
             rail_text += f'\n{grid.shape[0]} nodes, Δx = {grid.spacing[0]:.4g} m'
         rail_label = _draw_rail(ax, l_track, rail_text)
-        _draw_variation(ax, layers)
         if isinstance(self.excit, RandomForce):
             _draw_wheel(ax, self.bound.l_bound, self.excit.v)
         elif isinstance(self.excit, GaussianImpulse):
@@ -324,6 +382,57 @@ class TrackSchematic:
             lines.append((color, _draw_measurement(ax, post, color, length)))
         if lines:
             _post_label(ax, lines, rail_label)
+        return dof_artists
+
+    def _draw_supports(self, ax, dof, slots=None) -> list:
+        """Draw the support layers with the properties of a degree of freedom.
+
+        Returns the artists in the plot; the colorbars are drawn into the slots, if given.
+        """
+        layers = self._collect_layers(dof)
+        artists = []
+        for layer in layers:
+            artists += _draw_layer(ax, layer)
+        artists += _draw_braces(ax, layers)
+        if slots is None:
+            # Each new colorbar is placed between the plot and the previous ones; reversed order
+            # puts the colorbars in the order of the layers (top layer next to the plot).
+            for layer in reversed(layers):
+                if layer.varies:
+                    _draw_colorbar(ax, layer)
+        else:
+            for layer in layers:
+                if layer.label in slots:
+                    _fill_slot(ax, slots[layer.label], layer)
+        return artists
+
+    def _reserve_dof_space(self, ax) -> dict:
+        """Reserve the space that the support layers need in any degree of freedom.
+
+        Adds invisible labels and an invisible brace for all degrees of freedom. Returns a
+        colorbar slot for each layer that varies in any of them, by layer name.
+        """
+        layers_by_dof = [self._collect_layers(dof) for dof in _DOF_PROPS]
+        for z, text in {(sum(layer.z) / 2, _layer_text(layer)) for layers in layers_by_dof for layer in layers}:
+            _hide(_label(ax, z, text))
+        varying = [[layer for layer in layers if layer.varies] for layers in layers_by_dof]
+        if any(varying):
+            for artist in _draw_brace(ax, _Z_BALLAST[0], _Z_PAD[1]):
+                _hide(artist)
+
+        # Created like the colorbars, in reversed order (top layer next to the plot).
+        names = {layer.label for layers in varying for layer in layers}
+        slots = {layer.label: _ColorbarSlot(ax=make_axes(ax, **_COLORBAR)[0])
+                 for layer in reversed(layers_by_dof[0]) if layer.label in names}
+        # Labels beyond the widest tick labels of all degrees of freedom
+        for layers in varying:
+            for layer in layers:
+                slot = slots[layer.label]
+                cbar = _draw_colorbar(ax, layer, cax=slot.ax)
+                slot.label_distance = max(slot.label_distance, _ticklabel_extent(cbar.ax) + _COLORBAR_LABEL_PAD)
+                slot.label = cbar.ax.get_ylabel()
+                slot.ax.clear()
+        return slots
 
     def _draw_window(self, ax, x_range) -> list:
         """Draw the elements that depend on the shown section and return them."""
@@ -372,6 +481,24 @@ class TrackSchematic:
         # The canvas keeps this callback, and with it the slider, alive.
         ax.figure.canvas.mpl_connect('scroll_event', on_wheel)
 
+    def _add_dof_buttons(self, ax, panel, slots, dof_artists):
+        """Add buttons that switch the degree of freedom of the shown support properties."""
+        from matplotlib.widgets import RadioButtons
+
+        dofs = list(_DOF_PROPS)
+        buttons = RadioButtons(panel, dofs, active=dofs.index(self.dof))
+        panel.set_title('DOF', fontsize='small')
+
+        def show(dof):
+            for artist in dof_artists:
+                artist.remove()
+            dof_artists[:] = self._draw_supports(ax, dof, slots)
+            ax.figure.canvas.draw_idle()
+
+        buttons.on_clicked(show)
+        # The canvas holds the buttons only weakly; the panel keeps them alive.
+        panel.dof_buttons = buttons
+
     @property
     def _positions(self):
         """Sorted mounting positions for discrete support, None for continuous support."""
@@ -405,8 +532,22 @@ class TrackSchematic:
             return []
         return list(self.post) if isinstance(self.post, (list, tuple)) else [self.post]
 
-    def _collect_layers(self) -> list[_Layer]:
+    def _props(self, dof) -> tuple[str, str, str]:
+        """Shown pad, sleeper and ballast property: the explicit one, else the one of the DOF."""
+        explicit = (self.pad_prop, self.sleeper_prop, self.ballast_prop)
+        return tuple(default if prop is None else prop for prop, default in zip(explicit, _DOF_PROPS[dof],
+                                                                                   strict=True))
+
+    @property
+    def _dof_dependent(self) -> bool:
+        """Whether a shown support property is given by the degree of freedom."""
+        if isinstance(self.track, SlabSingleRailTrack):  # pads only
+            return self.pad_prop is None
+        return None in (self.pad_prop, self.sleeper_prop, self.ballast_prop)
+
+    def _collect_layers(self, dof) -> list[_Layer]:
         """Collect the support layers of the track from top to bottom."""
+        pad_prop, sleeper_prop, ballast_prop = self._props(dof)
         track = self.track
         is_slab = isinstance(track, SlabSingleRailTrack)
         x = self._positions
@@ -426,17 +567,17 @@ class TrackSchematic:
             sleeper_label = 'Slab'
 
         layers = [
-            _Layer(label='Pad', color=_COLORS['pad'], z=_Z_PAD, prop=self.pad_prop,
-                   unit=_unit(self.pad_prop, discrete), x=x, width=width, values=_values(pads, self.pad_prop)),
+            _Layer(label='Pad', color=_COLORS['pad'], z=_Z_PAD, prop=pad_prop,
+                   unit=_unit(pad_prop, discrete), x=x, width=width, values=_values(pads, pad_prop)),
         ]
         if not is_slab:
             layers += [
-                _Layer(label=sleeper_label, color=_COLORS['sleeper'], z=_Z_SLEEPER, prop=self.sleeper_prop,
-                       unit=_unit(self.sleeper_prop, discrete), x=x, width=width,
-                       values=_values(sleepers, self.sleeper_prop)),
-                _Layer(label='Ballast', color=_COLORS['ballast'], z=_Z_BALLAST, prop=self.ballast_prop,
-                       unit=_unit(self.ballast_prop, discrete), x=x, width=width,
-                       values=_values(ballasts, self.ballast_prop)),
+                _Layer(label=sleeper_label, color=_COLORS['sleeper'], z=_Z_SLEEPER, prop=sleeper_prop,
+                       unit=_unit(sleeper_prop, discrete), x=x, width=width,
+                       values=_values(sleepers, sleeper_prop)),
+                _Layer(label='Ballast', color=_COLORS['ballast'], z=_Z_BALLAST, prop=ballast_prop,
+                       unit=_unit(ballast_prop, discrete), x=x, width=width,
+                       values=_values(ballasts, ballast_prop)),
             ]
         return layers
 
@@ -487,6 +628,13 @@ def _label(ax, z, text):
                    bbox={'boxstyle': 'square,pad=0.3', 'fc': 'white', 'ec': 'black', 'lw': 0.8}, clip_on=False)
 
 
+def _hide(artist):
+    """Make a text or patch invisible; it keeps its space in the layout."""
+    artist.set_color('none')
+    if hasattr(artist, 'set_bbox'):
+        artist.set_bbox(None)
+
+
 def _post_label(ax, lines, rail_label):
     """Add one boxed label for all measurement positions directly above the rail label.
 
@@ -534,16 +682,18 @@ def _draw_ground(ax, l_track):
     ax.hlines(0, 0, l_track, colors='k', linewidth=1.5)
 
 
-def _draw_layer(ax, layer):
-    """Draw a support layer and its label."""
+def _draw_layer(ax, layer) -> list:
+    """Draw a support layer and its label; return both."""
     height = layer.z[1] - layer.z[0]
     rects = [Rectangle((x - w / 2, layer.z[0]), w, height) for x, w in zip(layer.x, layer.width, strict=True)]
     colors = [_tint(layer.color, alpha) for alpha in _alphas(layer.values)]
-    ax.add_collection(PatchCollection(rects, facecolors=colors, edgecolors='none'))
+    blocks = ax.add_collection(PatchCollection(rects, facecolors=colors, edgecolors='none'))
+    return [blocks, _label(ax, sum(layer.z) / 2, _layer_text(layer))]
 
-    # Varying values are shown by a colorbar, a constant value next to the name.
-    text = layer.label if layer.varies else f'{layer.label}\n{layer.prop} = {_fmt(layer.values[0], layer.unit)}'
-    _label(ax, sum(layer.z) / 2, text)
+
+def _layer_text(layer) -> str:
+    """Return the label text of a layer: the name, and the value if it is constant."""
+    return layer.label if layer.varies else f'{layer.label}\n{layer.prop} = {_fmt(layer.values[0], layer.unit)}'
 
 
 def _draw_rigid_slab(ax, l_track):
@@ -668,37 +818,67 @@ def _draw_spacing_dims(ax, positions, x_range) -> list:
     return artists
 
 
-def _draw_variation(ax, layers):
-    """Mark varying layers with a brace and add a colorbar for each of them."""
+def _draw_braces(ax, layers) -> list:
+    """Mark adjacent varying layers with a brace and return the artists."""
+    artists = []
     for varies, group in groupby(layers, key=lambda layer: layer.varies):
         if varies:
             members = list(group)
-            _draw_brace(ax, min(m.z[0] for m in members), max(m.z[1] for m in members))
-
-    # Each new colorbar is placed between the plot and the previous ones; reversed order
-    # puts the colorbars in the order of the layers (top layer next to the plot).
-    for layer in reversed(layers):
-        if layer.varies:
-            _draw_colorbar(ax, layer)
+            artists += _draw_brace(ax, min(m.z[0] for m in members), max(m.z[1] for m in members))
+    return artists
 
 
-def _draw_brace(ax, z_bottom, z_top):
-    """Draw a curly brace with the label 'Variation' left of the track."""
+def _draw_brace(ax, z_bottom, z_top) -> list:
+    """Draw a curly brace with the label 'Variation' left of the track; return both."""
     x_open, depth = -0.01, 0.02  # in axes coordinates
     verts = [(x_open - d * depth, z_bottom + s * (z_top - z_bottom)) for d, s in _BRACE_VERTS]
-    ax.add_patch(PathPatch(Path(verts, _BRACE_CODES), transform=ax.get_yaxis_transform(), fill=False, lw=1,
-                           clip_on=False))
-    ax.text(x_open - 1.2 * depth, (z_bottom + z_top) / 2, 'Variation', transform=ax.get_yaxis_transform(),
-            ha='right', va='center')
+    brace = ax.add_patch(PathPatch(Path(verts, _BRACE_CODES), transform=ax.get_yaxis_transform(), fill=False, lw=1,
+                                   clip_on=False))
+    return [brace, ax.text(x_open - 1.2 * depth, (z_bottom + z_top) / 2, 'Variation',
+                           transform=ax.get_yaxis_transform(), ha='right', va='center')]
 
 
-def _draw_colorbar(ax, layer):
-    """Add a vertical colorbar right of the plot showing the values of a varying layer."""
+def _dof_panel(ax):
+    """Add an empty panel right of the plot for the buttons of the degrees of freedom."""
+    # Placed like a colorbar, so that the layout reserves space for it.
+    panel, _ = make_axes(ax, location='right', **_DOF_PANEL)
+    return panel
+
+
+def _fill_slot(ax, slot, layer):
+    """Draw the colorbar of a layer into its slot if the layer varies, else keep only the space."""
+    cax = slot.ax
+    cax.clear()
+    # The label at a fixed distance from the bar keeps the width of the slot.
+    label_pos = cax.transAxes + ScaledTranslation(slot.label_distance / 72, 0, ax.figure.dpi_scale_trans)
+    if layer.varies:
+        cax.set_axis_on()
+        _draw_colorbar(ax, layer, cax=cax)
+        cax.yaxis.set_label_coords(1, 0.5, transform=label_pos)
+    else:
+        cax.set_axis_off()
+        cax.text(1, 0.5, slot.label, transform=label_pos, rotation=90, rotation_mode='anchor', ha='center',
+                 va='top', fontsize='small', color='none')
+
+
+def _ticklabel_extent(cax) -> float:
+    """Return the distance from the bar to the end of its tick labels in points."""
+    right = cax.get_window_extent().x1
+    ends = [label.get_window_extent().x1 for label in cax.yaxis.get_ticklabels() if label.get_text()]
+    return (max(ends, default=right) - right) * 72 / cax.figure.dpi
+
+
+def _draw_colorbar(ax, layer, cax=None):
+    """Add and return a vertical colorbar with the values of a varying layer.
+
+    The colorbar is placed right of the plot or drawn into the given axes.
+    """
     vmin, vmax = layer.values.min(), layer.values.max()
     # Same colors as the blocks of the layer.
     cmap = LinearSegmentedColormap.from_list('layer', [_tint(layer.color, alpha) for alpha in _ALPHA_RANGE])
-    cbar = ax.figure.colorbar(ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap), ax=ax, location='right',
-                              shrink=0.8, aspect=15, pad=0.02)
+    mappable = ScalarMappable(norm=Normalize(vmin, vmax), cmap=cmap)
+    cbar = ax.figure.colorbar(mappable, cax=cax) if cax is not None else ax.figure.colorbar(mappable, ax=ax,
+                                                                                             **_COLORBAR)
 
     distinct = np.unique(layer.values)
     if distinct.size <= _MAX_DISTINCT_TICKS:
@@ -708,3 +888,4 @@ def _draw_colorbar(ax, layer):
     unit = EngFormatter.ENG_PREFIXES[exponent] + layer.unit
     cbar.set_label(f'{layer.label}: {layer.prop}' + (f' [{unit}]' if unit else ''), fontsize='small')
     cbar.ax.tick_params(labelsize='small')
+    return cbar
