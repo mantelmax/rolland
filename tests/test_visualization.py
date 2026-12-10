@@ -151,6 +151,21 @@ def scroll(ax, button, times=1):
                                                                       button=button))
 
 
+def dof_panel(ax):
+    """Return the panel with the buttons of the degrees of freedom, None without buttons."""
+    return next((a for a in ax.figure.axes if a.get_title() == 'DOF'), None)
+
+
+def click_dof(ax, dof):
+    """Simulate a click on the button label of a degree of freedom."""
+    ax.figure.canvas.draw()  # Positions of the labels
+    label = next(t for t in dof_panel(ax).texts if t.get_text() == dof)
+    bbox = label.get_window_extent()
+    event = MouseEvent('button_press_event', ax.figure.canvas, (bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2,
+                       button=1)
+    ax.figure.canvas.callbacks.process('button_press_event', event)
+
+
 def marker_lines(ax, marker):
     """Return the lines drawn with the given marker."""
     return [line for line in ax.lines if line.get_marker() == marker]
@@ -210,6 +225,12 @@ def test_invalid_property(uniform_ballasted):
         TrackSchematic(track=uniform_ballasted, pad_prop='sp_q').plot()
 
 
+def test_invalid_dof(uniform_ballasted):
+    """Unknown degrees of freedom raise an error."""
+    with pytest.raises(ValueError, match='degree of freedom'):
+        TrackSchematic(track=uniform_ballasted, dof='w')
+
+
 # --- Track layers -----------------------------------------------------------------
 
 
@@ -254,6 +275,34 @@ def test_constant_values_with_units(uniform_ballasted, cont_ballasted):
     continuous = labels(TrackSchematic(track=cont_ballasted, pad_prop='sp_y').plot())
     assert 'Pad\nsp_y = 66.7 MN/m²' in continuous
     assert 'Slab\nms = 500 kg/m' in continuous
+
+
+@pytest.mark.parametrize(('dof', 'expected'), [
+    ('z', ['Pad\nsp_z = 120 MN/m', 'Sleeper\nms = 300 kg', 'Ballast\nsb_z = 120 MN/m']),
+    ('y', ['Pad\nsp_y = 40 MN/m', 'Sleeper\nms = 300 kg', 'Ballast\nsb_y = 120 MN/m']),
+    ('xr', ['Pad\nsp_xr = 225 kNm/rad', 'Sleeper\nIs_x = 0.059 m⁴', 'Ballast\nsb_xr = 62.5 MNm/rad']),
+])
+def test_properties_of_dof(uniform_ballasted, dof, expected):
+    """The degree of freedom selects the shown properties of all layers."""
+    assert set(expected) <= set(labels(TrackSchematic(track=uniform_ballasted, dof=dof).plot()))
+
+
+def test_explicit_property_instead_of_dof(uniform_ballasted):
+    """An explicitly given property is shown instead of the one of the degree of freedom."""
+    ax_labels = labels(TrackSchematic(track=uniform_ballasted, dof='y', ballast_prop='sb_z').plot())
+    assert 'Pad\nsp_y = 40 MN/m' in ax_labels
+    assert 'Ballast\nsb_z = 120 MN/m' in ax_labels
+
+
+@pytest.mark.parametrize('track_fixture', ['varied_ballasted', 'varied_slab', 'cont_ballasted', 'cont_slab'])
+@pytest.mark.parametrize('dof', ['z', 'y', 'x', 'xr', 'yr', 'zr'])
+def test_all_dofs_for_all_track_types(request, track_fixture, dof):
+    """The properties of all degrees of freedom are available for each track type."""
+    ax = TrackSchematic(track=request.getfixturevalue(track_fixture), dof=dof).plot(scroll=False)
+    shown = ' '.join(labels(ax) + [cax.get_ylabel() for cax in colorbar_axes(ax)])
+    assert f'sp_{dof}' in shown
+    if 'Ballast' in names(ax):
+        assert f'sb_{dof}' in shown
 
 
 # --- Variation --------------------------------------------------------------------
@@ -302,7 +351,7 @@ def test_spacing_dimensions_in_section(varied_ballasted):
     assert label in labels(section)
     assert dims <= set(texts(section))
 
-    overview = TrackSchematic(track=varied_ballasted).plot()  # More than 40 mounting positions
+    overview = TrackSchematic(track=varied_ballasted).plot(scroll=False)  # More than 40 mounting positions
     assert label in labels(overview)
     assert not dims & set(texts(overview))
 
@@ -313,7 +362,7 @@ def test_spacing_dimensions_in_section(varied_ballasted):
 def test_boundary_labels_in_visible_domains(uniform_ballasted):
     """Each visible boundary domain is labeled once."""
     bound = CFSPML(l_bound=L_BOUND)
-    whole = TrackSchematic(track=uniform_ballasted, bound=bound).plot()
+    whole = TrackSchematic(track=uniform_ballasted, bound=bound).plot(scroll=False)
     assert texts(whole).count(f'PML ({L_BOUND:g} m)') == 2
 
     left = TrackSchematic(track=uniform_ballasted, bound=bound).plot(x_range=(1.0, 5.0))
@@ -365,16 +414,16 @@ def test_grid_nodes_only_in_sections_with_few_nodes(uniform_ballasted, discr, mo
     section = TrackSchematic(track=uniform_ballasted, discr=discr).plot(x_range=(0.0, 4.0))  # 80 nodes
     assert len(marker_lines(section, 'o')) == 1
 
-    overview = TrackSchematic(track=uniform_ballasted, discr=discr).plot()
+    overview = TrackSchematic(track=uniform_ballasted, discr=discr).plot(scroll=False)
     assert marker_lines(overview, 'o') == []
     assert any(label.startswith(f'Rail\n{discr.nx} nodes') for label in labels(overview))
 
 
 def test_nodes_in_boundary_domains_hollow(uniform_ballasted, discr):
     """If the boundary domains are shown, the nodes inside them are drawn hollow."""
-    assert len(marker_lines(TrackSchematic(track=uniform_ballasted, discr=discr).plot(), 'o')) == 1
+    assert len(marker_lines(TrackSchematic(track=uniform_ballasted, discr=discr).plot(scroll=False), 'o')) == 1
 
-    ax = TrackSchematic(track=uniform_ballasted, discr=discr, bound=discr.bound).plot()
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr, bound=discr.bound).plot(scroll=False)
     inner, bound_nodes = marker_lines(ax, 'o')
     x = bound_nodes.get_xdata()
     assert same_color(bound_nodes.get_markerfacecolor(), 'white')
@@ -468,10 +517,10 @@ def test_figure_height_follows_vertical_range(uniform_ballasted, varied_ballaste
         ax.figure.canvas.draw()
         return ax.get_window_extent().height / ax.figure.dpi / np.ptp(ax.get_ylim())
 
-    plain = TrackSchematic(track=uniform_ballasted).plot()
+    plain = TrackSchematic(track=uniform_ballasted).plot(scroll=False)
     excited = TrackSchematic(track=uniform_ballasted, excit=GaussianImpulse(x_excit=5.0),
-                             bound=CFSPML(l_bound=L_BOUND)).plot()
-    spacings = TrackSchematic(track=varied_ballasted).plot()  # Spacing dimensions below the ground
+                             bound=CFSPML(l_bound=L_BOUND)).plot(scroll=False)
+    spacings = TrackSchematic(track=varied_ballasted).plot(scroll=False)  # Spacing dimensions below the ground
     assert plain.figure.get_figheight() == pytest.approx(4.0)
     assert excited.figure.get_figheight() > plain.figure.get_figheight()
     assert spacings.figure.get_figheight() > plain.figure.get_figheight()
@@ -518,6 +567,17 @@ def test_scroll_moves_section(varied_ballasted):
     assert ax.get_xlim() == pytest.approx((l_track - 10.0, l_track))
 
 
+def test_slider_only_for_part_of_the_track(uniform_ballasted):
+    """A slider and extra figure height are added only if the section is shorter than the track."""
+    section = TrackSchematic(track=uniform_ballasted).plot()  # 10 m of 11.4 m
+    assert len(section.child_axes) == 1
+    assert section.figure.get_figheight() == pytest.approx(4.5)
+
+    whole = TrackSchematic(track=uniform_ballasted).plot(x_range=(0.0, uniform_ballasted.l_track))
+    assert whole.child_axes == []
+    assert whole.figure.get_figheight() == pytest.approx(4.0)
+
+
 def test_scroll_updates_section_elements(varied_ballasted):
     """Section-dependent elements are redrawn instead of accumulating."""
     ax = TrackSchematic(track=varied_ballasted, bound=CFSPML(l_bound=L_BOUND)).plot(x_range=(0.0, 5.0),
@@ -541,3 +601,66 @@ def test_no_slider_for_whole_track(varied_ballasted):
     """No slider is added if the section covers the whole track."""
     ax = TrackSchematic(track=varied_ballasted).plot(x_range=(0.0, varied_ballasted.l_track), scroll=True)
     assert ax.child_axes == []
+
+
+# --- Buttons of the degrees of freedom --------------------------------------------
+
+
+def test_dof_buttons_with_scroll(uniform_ballasted):
+    """Buttons (with extra figure width) are added together with scrolling."""
+    with_buttons = TrackSchematic(track=uniform_ballasted).plot()
+    assert dof_panel(with_buttons) is not None
+    assert with_buttons.figure.get_figwidth() == pytest.approx(12.8)
+
+    without = TrackSchematic(track=uniform_ballasted).plot(scroll=False)
+    assert dof_panel(without) is None
+    assert without.figure.get_figwidth() == pytest.approx(12.0)
+
+
+@pytest.mark.parametrize(('track_fixture', 'props'), [
+    ('uniform_ballasted', {'pad_prop': 'sp_z', 'sleeper_prop': 'ms', 'ballast_prop': 'sb_z'}),
+    ('varied_slab', {'pad_prop': 'sp_z'}),  # Pads only
+])
+def test_no_dof_buttons_for_explicit_properties(request, track_fixture, props):
+    """No buttons if all shown properties are given explicitly."""
+    ax = TrackSchematic(track=request.getfixturevalue(track_fixture), **props).plot()
+    assert dof_panel(ax) is None
+
+
+def test_dof_buttons_switch_properties(varied_ballasted):
+    """The buttons replace the labels and colorbars of the layers instead of accumulating them."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    gc.collect()  # The buttons must stay alive without a reference held by the user
+    n_children = len(ax.get_children())
+    assert {cax.get_ylabel() for cax in colorbar_axes(ax)} == {'Pad: sp_z [MN/m]', 'Sleeper: ms [kg]'}
+
+    click_dof(ax, 'y')  # Equal lateral stiffness of all pads
+    assert 'Pad\nsp_y = 40 MN/m' in labels(ax)
+    assert [cax.get_ylabel() for cax in colorbar_axes(ax)] == ['Sleeper: ms [kg]']
+
+    click_dof(ax, 'z')
+    assert len(ax.get_children()) == n_children
+    assert len(colorbar_axes(ax)) == 2
+
+
+def test_plot_keeps_width_when_switching(varied_ballasted):
+    """The plot area and the colorbars keep their positions when switching the degree of freedom."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    positions = {}
+    for dof in ('z', 'y', 'xr', 'z'):  # Two colorbars, sleeper colorbar only, pad colorbar only
+        click_dof(ax, dof)
+        ax.figure.canvas.draw()
+        positions.setdefault('plot', []).append(ax.get_position().bounds)
+        for cax in colorbar_axes(ax):
+            positions.setdefault(cax.get_ylabel().split(':')[0], []).append(cax.get_position().x0)
+    for name in ('plot', 'Pad', 'Sleeper'):
+        assert np.ptp(positions[name], axis=0).max() < 1e-3
+
+
+def test_dof_buttons_right_of_colorbars(varied_ballasted):
+    """The buttons stay right of the colorbars, also after switching."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    for dof in ('z', 'xr'):
+        click_dof(ax, dof)
+        ax.figure.canvas.draw()
+        assert all(cax.get_position().x1 < dof_panel(ax).get_position().x0 for cax in colorbar_axes(ax))
