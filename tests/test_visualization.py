@@ -180,7 +180,8 @@ def arrows(ax, color):
 
 def post_label(ax):
     """Return the label of the measurement positions and its lines as (arrow symbol, text)."""
-    (label,) = [box for box in ax.artists if isinstance(box, AnnotationBbox) and isinstance(box.offsetbox, VPacker)]
+    (label,) = [box for box in ax.artists if isinstance(box, AnnotationBbox) and isinstance(box.offsetbox, VPacker)
+                and not box.get_animated()]  # not the hover box
     lines = [tuple(area.get_children()[0] for area in row.get_children()) for row in label.offsetbox.get_children()]
     return label, lines
 
@@ -391,7 +392,7 @@ def test_moving_excitation(uniform_ballasted):
     """A moving excitation is drawn as wheel at the end of the left boundary domain."""
     excit = RandomForce(v=30.0, F_stat_z=5e4, F_stat_y=0.0)
     ax = TrackSchematic(track=uniform_ballasted, excit=excit, bound=CFSPML(l_bound=L_BOUND)).plot()
-    wheels = [a for a in ax.artists if isinstance(a, AnnotationBbox)]
+    wheels = [a for a in ax.artists if isinstance(a, AnnotationBbox) and not a.get_animated()]  # not the hover box
     assert len(wheels) == 1
     assert wheels[0].xy[0] == L_BOUND
     assert 'v = 30 m/s' in texts(ax)
@@ -690,3 +691,122 @@ def test_dof_buttons_right_of_colorbars(varied_ballasted):
         click_dof(ax, dof)
         ax.figure.canvas.draw()
         assert all(cax.get_position().x1 < dof_panel(ax).get_position().x0 for cax in colorbar_axes(ax))
+
+
+# --- Hovering ---------------------------------------------------------------------
+
+
+def block_center(ax, layer, block):
+    """Return the center (x, z) of a block, with the layers counted from the top."""
+    blocks = [coll for coll in ax.collections if isinstance(coll, PolyCollection)][layer]
+    extents = blocks.get_paths()[block].get_extents()
+    return (extents.x0 + extents.x1) / 2, (extents.y0 + extents.y1) / 2
+
+
+def hover(ax, x, z):
+    """Simulate a mouse movement to the data position (x, z)."""
+    px, py = ax.transData.transform((x, z))
+    ax.figure.canvas.callbacks.process('motion_notify_event', MouseEvent('motion_notify_event', ax.figure.canvas,
+                                                                         px, py))
+
+
+def hover_box(ax):
+    """Return the box for the values of a component (animated, as drawn on its own), else None."""
+    return next((a for a in ax.artists if isinstance(a, AnnotationBbox) and a.get_animated()), None)
+
+
+def hover_lines(ax):
+    """Return the title and the value lines of the shown box, None if it is hidden."""
+    box = hover_box(ax)
+    if not box.get_visible():
+        return None
+    title, values = box.offsetbox.get_children()
+    return [title.get_text(), *values.get_text().split('\n')]
+
+
+def test_hover_shows_values_of_component(varied_ballasted):
+    """Hovering over a block shows all numeric values of its component, the shown one marked."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    ax.figure.canvas.draw()  # Background onto which the box is drawn
+    hover(ax, *block_center(ax, 0, 0))
+    lines = hover_lines(ax)
+    assert lines[0] == f'Pad 1 of 60, x = {min(varied_ballasted.mount_prop):.4g} m'
+    assert 'sp_z = 120 MN/m ◀' in lines
+    assert 'sp_y = 40 MN/m' in lines
+
+    hover(ax, *block_center(ax, 0, 1))  # Neighboring pad with the other stiffness
+    assert 'sp_z = 700 MN/m ◀' in hover_lines(ax)
+
+    hover(ax, *block_center(ax, 1, 1))
+    lines = hover_lines(ax)
+    assert lines[0].startswith('Sleeper 2 of 60')
+    assert 'ms = 600 kg ◀' in lines
+    assert not any(line.startswith(('Bs ', 'equi_sm ')) for line in lines)  # None and bool are left out
+
+
+def test_hover_box_hidden_outside_blocks(varied_ballasted):
+    """The box disappears between the blocks of a layer and between the layers."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    ax.figure.canvas.draw()
+    (x_first, z_pad), (x_second, _) = block_center(ax, 0, 0), block_center(ax, 0, 1)
+    z_sleeper = block_center(ax, 1, 0)[1]
+
+    hover(ax, x_first, z_pad)
+    assert hover_lines(ax) is not None
+    hover(ax, (x_first + x_second) / 2, z_pad)
+    assert hover_lines(ax) is None
+    hover(ax, x_first, (z_pad + z_sleeper) / 2)
+    assert hover_lines(ax) is None
+
+
+def test_hover_continuous_support(cont_ballasted):
+    """For continuous support, the box shows the values of the component per meter."""
+    ax = TrackSchematic(track=cont_ballasted).plot()
+    ax.figure.canvas.draw()
+    hover(ax, 5.0, block_center(ax, 0, 0)[1])  # One block over the whole track
+    lines = hover_lines(ax)
+    assert lines[0] == 'Pad'
+    assert 'sp_z = 200 MN/m² ◀' in lines
+
+
+def test_hover_marks_property_of_selected_dof(varied_ballasted):
+    """After switching the degree of freedom, the box marks its property."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    click_dof(ax, 'y')
+    hover(ax, *block_center(ax, 0, 0))
+    lines = hover_lines(ax)
+    assert 'sp_y = 40 MN/m ◀' in lines
+    assert 'sp_z = 120 MN/m' in lines
+
+
+def test_hover_box_hidden_when_scrolling(varied_ballasted):
+    """Moving the section hides the box until the mouse moves again."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    ax.figure.canvas.draw()
+
+    hover(ax, *block_center(ax, 0, 0))
+    scroll(ax, 'up')
+    assert hover_lines(ax) is None
+    hover(ax, *block_center(ax, 0, 3))
+    assert hover_lines(ax)[0].startswith('Pad 4 of 60')
+
+
+@pytest.mark.parametrize('options', [{'scroll': False}, {'hover': False}])
+def test_no_hover_box(varied_ballasted, options):
+    """No box without scrolling or if hovering is switched off."""
+    ax = TrackSchematic(track=varied_ballasted).plot(**options)
+    ax.figure.canvas.draw()
+    hover(ax, *block_center(ax, 0, 0))
+    assert hover_box(ax) is None
+
+
+def test_hover_does_not_redraw_or_change_layout(varied_ballasted):
+    """Hovering draws only the box: the figure is not redrawn and the plot keeps its position."""
+    ax = TrackSchematic(track=varied_ballasted).plot()
+    ax.figure.canvas.draw()
+
+    hover(ax, *block_center(ax, 0, 0))  # Tall box up to the top of the figure
+    assert not ax.figure.stale
+    position = ax.get_position().bounds  # Still from the layout without the box
+    ax.figure.canvas.draw()
+    assert ax.get_position().bounds == pytest.approx(position, abs=1e-3)  # The layout settles slightly
