@@ -6,7 +6,7 @@
     TrackSchematic
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from itertools import groupby
 from numbers import Real
 
@@ -194,6 +194,21 @@ class _ColorbarSlot:
         """Position of the label at its fixed distance from the bar; keeps the width of the slot."""
         cax = self.cbar.ax
         return cax.transAxes + ScaledTranslation(self.label_distance / 72, 0, cax.figure.dpi_scale_trans)
+
+
+@dataclass
+class _Elements:
+    """Artists of the elements of the schematic by name, e.g. 'nodes' for the grid nodes."""
+
+    static: dict[str, list] = field(default_factory=dict)  # drawn once
+    window: dict[str, list] = field(default_factory=dict)  # drawn for the shown section
+
+    def replace_window(self, window):
+        """Replace the artists of the shown section by those of a new section."""
+        for artists in self.window.values():
+            for artist in artists:
+                artist.remove()
+        self.window = window
 
 
 @dataclass(kw_only=True)
@@ -435,10 +450,10 @@ class TrackSchematic:
         # Before the colorbars, which are then placed between the plot and the buttons.
         panel = _dof_panel(ax) if has_dof_buttons else None
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
-        blocks, dof_artists = self._draw_static(ax, slots, damping, ramp_profile)
-        window_artists = self._draw_window(ax, x_range, ramp_profile)
+        blocks, dof_artists, static = self._draw_static(ax, slots, damping, ramp_profile)
+        elements = _Elements(static=static, window=self._draw_window(ax, x_range, ramp_profile))
         if has_slider:
-            self._add_scroll(ax, x_range, window_artists, ramp_profile)
+            self._add_scroll(ax, x_range, elements, ramp_profile)
         buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
         if scroll and hover:
             self._add_hover(ax, buttons, damping, ramp_profile)
@@ -450,17 +465,20 @@ class TrackSchematic:
         ax.set_xlabel('Track position [m]')
         return ax
 
-    def _draw_static(self, ax, slots=None, damping=False, ramp=None) -> tuple[list, list]:
+    def _draw_static(self, ax, slots=None, damping=False, ramp=None) -> tuple[list, list, dict]:
         """Draw everything that does not depend on the shown section.
 
-        Returns the blocks of the support layers and the other artists that depend on the degree
-        of freedom.
+        Returns the blocks of the support layers, the other artists that depend on the degree
+        of freedom and the artists of the elements by name (see _Elements).
         """
         l_track = self.track.l_track
         is_slab = isinstance(self.track, SlabSingleRailTrack)
+        elements = {}
 
         if self.bound is not None:
-            _draw_boundary(ax, l_track, self.bound, damping)
+            _draw_boundary(ax, l_track, self.bound)
+            if damping:
+                elements['damping'] = _draw_damping(ax, l_track, self.bound)
         _draw_ground(ax, l_track)
         # The blocks are the same in any degree of freedom, only their colors change.
         blocks = [_draw_blocks(ax, layer) for layer in self._collect_layers(self.dof)]
@@ -477,20 +495,28 @@ class TrackSchematic:
             rail_text += f'\n{grid.shape[0]} nodes, Δx = {grid.spacing[0]:.4g} m'
         rail_label = _draw_rail(ax, l_track, rail_text)
         if ramp is not None:  # Below the wheel
-            _draw_ramp(ax, ramp)
+            elements['ramp'] = _draw_ramp(ax, ramp)
         if isinstance(self.excit, RandomForce):
             _draw_wheel(ax, self.bound.l_bound, self.excit.v)
         elif isinstance(self.excit, GaussianImpulse):
             _draw_force(ax, self.excit.x_excit, self.excit.force_dir)
-        # After the excitation: shorter arrows on top of longer ones.
-        lines = []
+        if self._posts:  # After the excitation: shorter arrows on top of longer ones.
+            elements['post'] = self._draw_posts(ax, rail_label)
+        return blocks, dof_artists, elements
+
+    def _draw_posts(self, ax, rail_label) -> list:
+        """Draw the measurement positions of all postprocessing instances with their common label.
+
+        Returns the arrows and the label.
+        """
+        artists, lines = [], []
         for k, post in enumerate(self._posts):
             color = _POST_COLORS[k % len(_POST_COLORS)]
             length = max(_POST_ARROW_LENGTH - k * _POST_ARROW_STEP, _POST_ARROW_MIN)
-            lines.append((color, _draw_measurement(ax, post, color, length)))
-        if lines:
-            _post_label(ax, lines, rail_label)
-        return blocks, dof_artists
+            arrows, text = _draw_measurement(ax, post, color, length)
+            artists += arrows
+            lines.append((color, text))
+        return [*artists, _post_label(ax, lines, rail_label)]
 
     def _draw_supports(self, ax, dof, blocks, slots=None) -> list:
         """Color and label the blocks of the support layers with the properties of a DOF.
@@ -545,27 +571,27 @@ class TrackSchematic:
                                         rotation_mode='anchor', ha='center', va='top', fontsize='small', color='none')
         return slots
 
-    def _draw_window(self, ax, x_range, ramp=None) -> list:
-        """Draw the elements that depend on the shown section and return them."""
-        artists = []
+    def _draw_window(self, ax, x_range, ramp=None) -> dict:
+        """Draw the elements that depend on the shown section and return their artists by name."""
+        elements = {}
         positions = self._positions
         if positions is not None:
             in_range = (positions >= x_range[0]) & (positions <= x_range[1])
             if np.count_nonzero(in_range) <= _MAX_DETAIL_MOUNTS:
-                artists.append(ax.vlines(positions[in_range], 0, _Z_RAIL[0], colors='k', linestyles='dashed',
-                                         linewidth=0.5, alpha=0.4))
-                artists += _draw_spacing_dims(ax, positions, x_range)
+                elements['mounts'] = [ax.vlines(positions[in_range], 0, _Z_RAIL[0], colors='k',
+                                                linestyles='dashed', linewidth=0.5, alpha=0.4),
+                                      *_draw_spacing_dims(ax, positions, x_range)]
         if self.discr is not None:
             # Number of nodes in the left and right boundary domain, marked only if they are shown
             border = self.discr.bound_dom.border[0] if self.bound is not None else (0, 0)
-            artists += _draw_nodes(ax, self._nodes, border, x_range)
+            elements['nodes'] = _draw_nodes(ax, self._nodes, border, x_range)
         if self.bound is not None:
-            artists += _label_boundary(ax, self.track.l_track, self.bound, x_range)
+            elements['bound'] = _label_boundary(ax, self.track.l_track, self.bound, x_range)
         if ramp is not None:
-            artists += _label_ramp(ax, ramp, x_range)
-        return artists
+            elements['ramp'] = _label_ramp(ax, ramp, x_range)
+        return elements
 
-    def _add_scroll(self, ax, x_range, window_artists, ramp=None):
+    def _add_scroll(self, ax, x_range, elements, ramp=None):
         """Add a slider and mouse wheel control that move the shown section along the track."""
         from matplotlib.widgets import Slider
 
@@ -574,9 +600,7 @@ class TrackSchematic:
                         valinit=x_range[0], initcolor='none')
 
         def show(start):
-            for artist in window_artists:
-                artist.remove()
-            window_artists[:] = self._draw_window(ax, (start, start + width), ramp)
+            elements.replace_window(self._draw_window(ax, (start, start + width), ramp))
             ax.set_xlim(start, start + width)
             slider.valtext.set_text(f'{start:.1f} … {start + width:.1f} m')
             ax.figure.canvas.draw_idle()
@@ -837,8 +861,8 @@ def _reserve_label_space(ax, layers_by_dof):
         _hide(widest)
 
 
-def _post_label(ax, lines, rail_label):
-    """Add one boxed label for all measurement positions directly above the rail label.
+def _post_label(ax, lines, rail_label) -> AnnotationBbox:
+    """Add one boxed label for all measurement positions directly above the rail label; return it.
 
     Each line is given as (color, text) and led by an arrow symbol in this color.
     """
@@ -846,10 +870,10 @@ def _post_label(ax, lines, rail_label):
                               TextArea(text, textprops={'fontsize': 'small'})], align='baseline', pad=0, sep=3)
             for color, text in lines]
     # Placed in points relative to the rail label, so that both never overlap.
-    ax.add_artist(AnnotationBbox(VPacker(children=rows, align='left', pad=0, sep=2), (0, 1), xycoords=rail_label,
-                                 xybox=(0, _POST_LABEL_GAP), boxcoords='offset points', box_alignment=(0, 0),
-                                 pad=0.3, fontsize='small', bboxprops={'fc': 'white', 'ec': 'black', 'lw': 0.8},
-                                 annotation_clip=False))
+    return ax.add_artist(AnnotationBbox(VPacker(children=rows, align='left', pad=0, sep=2), (0, 1),
+                                        xycoords=rail_label, xybox=(0, _POST_LABEL_GAP), boxcoords='offset points',
+                                        box_alignment=(0, 0), pad=0.3, fontsize='small',
+                                        bboxprops={'fc': 'white', 'ec': 'black', 'lw': 0.8}, annotation_clip=False))
 
 
 def _numeric_values(component) -> list[tuple[str, float]]:
@@ -964,28 +988,28 @@ def _boundary_domains(l_track, l_bound):
     return ((0.0, l_bound), (l_track - l_bound, l_track))
 
 
-def _draw_boundary(ax, l_track, bound, damping=False):
-    """Shade the boundary domains at both track ends, optionally with their damping profiles."""
+def _draw_boundary(ax, l_track, bound):
+    """Shade the boundary domains at both track ends."""
     l_bound = bound.l_bound
     for x0, x1 in _boundary_domains(l_track, l_bound):
         ax.axvspan(x0, x1, facecolor='gray', alpha=0.15, edgecolor='none', zorder=0)
     for inner in (l_bound, l_track - l_bound):
         ax.axvline(inner, color='gray', linestyle='-.', linewidth=0.8, zorder=0)
-    if damping:
-        _draw_damping(ax, l_track, bound)
 
 
-def _draw_damping(ax, l_track, bound):
-    """Draw the damping profiles above the rail, rising towards the track ends.
+def _draw_damping(ax, l_track, bound) -> list:
+    """Draw the damping profiles above the rail, rising towards the track ends; return them.
 
     The height is proportional to the damping coefficient sigma = a (d / l_bound)^m, with the
     distance d from the inner edge of the boundary domain; it reaches _Z_DAMPING at the track end.
     """
     depth = np.linspace(0, bound.l_bound, _DAMPING_SAMPLES)
     z = _Z_RAIL[-1] + _Z_DAMPING * (depth / bound.l_bound) ** bound.m
+    artists = []
     for x in (bound.l_bound - depth, l_track - bound.l_bound + depth):
-        ax.fill_between(x, _Z_RAIL[-1], z, facecolor='gray', alpha=0.3, edgecolor='none')
-        ax.plot(x, z, color='gray', linewidth=1.2)
+        artists.append(ax.fill_between(x, _Z_RAIL[-1], z, facecolor='gray', alpha=0.3, edgecolor='none'))
+        artists += ax.plot(x, z, color='gray', linewidth=1.2)
+    return artists
 
 
 def _label_boundary(ax, l_track, bound, x_range) -> list:
@@ -1088,18 +1112,18 @@ def _requested_positions(post) -> np.ndarray:
     return np.atleast_1d(post.x_eval)  # The same as requested (observation points, excitation position)
 
 
-def _draw_measurement(ax, post, color, length) -> str:
+def _draw_measurement(ax, post, color, length) -> tuple[list, str]:
     """Draw the measurement positions of a postprocessing instance as arrows onto the rail.
 
-    Returns their description for the label.
+    Returns the arrows and their description for the label.
     """
     x = _requested_positions(post)
-    for x_pos in x:
-        ax.annotate('', xy=(x_pos, _Z_RAIL[-1]), xytext=(0, length), textcoords='offset points',
-                    arrowprops={'arrowstyle': '-|>', 'color': color, 'lw': 1.5, 'shrinkA': 0, 'shrinkB': 0})
+    arrows = [ax.annotate('', xy=(x_pos, _Z_RAIL[-1]), xytext=(0, length), textcoords='offset points',
+                          arrowprops={'arrowstyle': '-|>', 'color': color, 'lw': 1.5, 'shrinkA': 0, 'shrinkB': 0})
+              for x_pos in x]
     if isinstance(post, TrackDecayRate):
-        return f'TDR: {x.size} positions, {x.min():.4g} … {x.max():.4g} m'
-    return f'Track response: x = {x[0]:.4g} m'
+        return arrows, f'TDR: {x.size} positions, {x.min():.4g} … {x.max():.4g} m'
+    return arrows, f'Track response: x = {x[0]:.4g} m'
 
 
 def _draw_wheel(ax, x, v):
@@ -1131,15 +1155,15 @@ def _ramp_factor(nt) -> np.ndarray:
     return np.concatenate([np.linspace(1 / ramp_len, 1.0, ramp_len), np.ones(nt - ramp_len)])
 
 
-def _draw_ramp(ax, ramp):
-    """Draw the ramp as profile above the rail along the path of the wheel.
+def _draw_ramp(ax, ramp) -> list:
+    """Draw the ramp as profile above the rail along the path of the wheel and return it.
 
     The height is proportional to the force relative to the full force; it reaches _Z_RAMP at the
     full force.
     """
     z = _Z_RAIL[-1] + _Z_RAMP * ramp.factor
-    ax.fill_between(ramp.x, _Z_RAIL[-1], z, facecolor=_RAMP_COLOR, alpha=0.2, edgecolor='none')
-    ax.plot(ramp.x, z, color=_RAMP_COLOR, linewidth=1.2)
+    return [ax.fill_between(ramp.x, _Z_RAIL[-1], z, facecolor=_RAMP_COLOR, alpha=0.2, edgecolor='none'),
+            *ax.plot(ramp.x, z, color=_RAMP_COLOR, linewidth=1.2)]
 
 
 def _label_ramp(ax, ramp, x_range) -> list:
