@@ -121,7 +121,7 @@ API Reference
             :link: rolland/visualization
             :link-type: doc
 
-            Schematic side view of the track setup with excitation and boundary domains.
+            Schematic side view of the track setup with excitation, boundary domains, grid nodes and measurement positions.
 
    .. tab-item:: Reference Models
 

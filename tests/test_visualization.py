@@ -637,6 +637,7 @@ def test_figure_height_follows_vertical_range(uniform_ballasted, varied_ballaste
 @pytest.mark.parametrize(('post', 'error', 'match'), [
     (object(), TypeError, 'not supported'),
     (TrackResponse(), ValueError, 'fixed position'),  # Analytical result or moving excitation
+    (TrackDecayRate(), ValueError, 'no result'),
 ])
 def test_invalid_postprocessing(uniform_ballasted, post, error, match):
     """Postprocessing instances without fixed measurement positions cannot be shown."""

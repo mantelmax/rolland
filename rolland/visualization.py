@@ -356,6 +356,9 @@ class TrackSchematic:
         if post.x_eval is None:
             msg = 'The track response has no fixed position (moving excitation or analytical result).'
             raise ValueError(msg)
+        if isinstance(post, TrackDecayRate) and np.size(post.x_eval) == 0:
+            msg = 'The track decay rate has no measurement positions (no result).'
+            raise ValueError(msg)
 
     def plot(self, ax=None, x_range=None, scroll=True, hover=True, damping=False, ramp=False):
         """Plot the schematic of the track.
