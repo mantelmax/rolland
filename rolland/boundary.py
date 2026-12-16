@@ -27,7 +27,7 @@ class CFSPML:
     a : float, default=1e5
         Maximum damping coefficient :math:`[s^{-1}]`.
     alpha : float, default=10000
-        Complex Frequency Shift (CFS) coefficient :math:`[-]`.
+        Complex Frequency Shift (CFS) coefficient :math:`[s^{-1}]`.
     m : float, default=7
         Polynomial damping exponent :math:`[-]`.
     l_bound : float, default=10
