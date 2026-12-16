@@ -55,7 +55,7 @@ _Z_RAMP = 1.0  # height of the ramp profile above the rail at the full force (be
 _FIG_SIZE = (12, 4)  # size for the range _Z_BOTTOM_GROUND … _Z_TOP [inch]
 _FIG_HEIGHT_PER_Z = 1.0  # additional height per additional unit of vertical range [inch]
 _FIG_HEIGHT_SCROLL = 0.5  # additional height for the slider [inch]
-_FIG_WIDTH_DOF = 0.8  # additional width for the buttons of the degrees of freedom [inch]
+_FIG_WIDTH_PANEL = (0.8, 2.2)  # additional width for the button panel without and with element buttons [inch]
 
 # Rail parts as (bottom, top, colors from bottom to top).
 _RAIL_PARTS = (
@@ -88,8 +88,15 @@ _DOF_PROPS = {
     'yr': ('sp_yr', 'Is_y', 'sb_yr'),
     'zr': ('sp_zr', 'Is_z', 'sb_zr'),
 }
-# Size of the button panel right of the plot, relative to the plot (as for a colorbar).
-_DOF_PANEL = {'fraction': 0.05, 'shrink': 0.9, 'aspect': 3.5}
+# Button panel right of the plot, placed like a colorbar: the degrees of freedom on top, the
+# elements below. Its size is given in rows of buttons.
+_PANEL_ROW = 0.025  # height of a row relative to the width of the plot
+_PANEL_SHRINK = 0.9  # maximum height relative to the plot
+_PANEL_WIDTH = (2, 8.5)  # width without and with element buttons (longer labels)
+_PANEL_GAP = 1.5  # space for the title of the element buttons
+
+# Elements that can be shown or hidden with buttons, by name, in the order of the buttons.
+_ELEMENT_LABELS = {'nodes': 'Nodes', 'post': 'Measurements', 'damping': 'PML damping', 'ramp': 'Ramp'}
 
 # Units of common properties as (discrete support, continuous support).
 _UNITS = {
@@ -202,13 +209,30 @@ class _Elements:
 
     static: dict[str, list] = field(default_factory=dict)  # drawn once
     window: dict[str, list] = field(default_factory=dict)  # drawn for the shown section
+    hidden: set[str] = field(default_factory=set)
+
+    def set_visible(self, name, visible):
+        """Show or hide an element."""
+        if visible:
+            self.hidden.discard(name)
+        else:
+            self.hidden.add(name)
+        for artist in [*self.static.get(name, []), *self.window.get(name, [])]:
+            artist.set_visible(visible)
+
+    def shown(self, name) -> bool:
+        """Whether an element is drawn and not hidden."""
+        return (name in self.static or name in self.window) and name not in self.hidden
 
     def replace_window(self, window):
-        """Replace the artists of the shown section by those of a new section."""
+        """Replace the artists of the shown section by those of a new one; hidden stay hidden."""
         for artists in self.window.values():
             for artist in artists:
                 artist.remove()
         self.window = window
+        for name in self.hidden:
+            for artist in window.get(name, []):
+                artist.set_visible(False)
 
 
 @dataclass(kw_only=True)
@@ -287,9 +311,10 @@ class TrackSchematic:
     >>> schematic = TrackSchematic(track=track)  # track: any track instance
     >>> ax = schematic.plot()
 
-    The 10 m section can be moved along the track, the degree of freedom can be switched and
-    hovering over a block shows the values of its component (interactive backends only). Whole
-    track without slider, buttons and hovering:
+    The 10 m section can be moved along the track, the degree of freedom can be switched, the
+    available elements (e.g. grid nodes) can be shown or hidden and hovering over a block shows
+    the values of its component (interactive backends only). Whole track without slider, buttons
+    and hovering:
 
     >>> ax = schematic.plot(scroll=False)
 
@@ -390,6 +415,8 @@ class TrackSchematic:
             If True, the shown section can be moved along the track with a slider below the
             plot or with the mouse wheel, and buttons right of the plot switch the degree of
             freedom of the shown support properties (unless all of them are given explicitly).
+            Further buttons show or hide the grid nodes, the measurement positions, the damping
+            profiles and the ramp, as far as they are available.
             Requires an interactive matplotlib backend (e.g. a separate plot window or
             ``%matplotlib widget`` in Jupyter). Static outputs only show the initial state.
         hover : bool, default=True
@@ -401,14 +428,16 @@ class TrackSchematic:
         damping : bool, default=False
             If True, the damping profiles of the boundary domains are drawn above the rail. Their
             height is proportional to the damping coefficient, which rises from zero at the inner
-            edge of a boundary domain to its maximum at the track end. Requires ``bound``.
+            edge of a boundary domain to its maximum at the track end. Requires ``bound``. With
+            the buttons of ``scroll``, it only gives whether the profiles are shown at first.
         ramp : bool, default=False
             If True, the force of a moving excitation is drawn above the rail along the path of
             the wheel, from its start position to its position at the end of the simulation. The
             height is proportional to the force relative to the full force: it ramps up at the
             start to avoid an initial impulse. Requires a moving excitation
             (:class:`~rolland.excitation.RandomForce`) and ``discr``, whose simulation time
-            gives the path.
+            gives the path. With the buttons of ``scroll``, it only gives whether the ramp is
+            shown at first.
 
         Returns
         -------
@@ -429,7 +458,11 @@ class TrackSchematic:
         if ramp and self.discr is None:
             msg = 'A grid (discr) is required to show the ramp: its simulation time gives the path of the wheel.'
             raise ValueError(msg)
-        ramp_profile = self._ramp() if ramp else None
+        # With buttons, the elements are drawn whenever available; damping and ramp give whether
+        # they are shown at first.
+        toggles = self._toggles(damping, ramp) if scroll else {}
+        draw_damping = damping or 'damping' in toggles
+        ramp_profile = self._ramp() if ramp or 'ramp' in toggles else None
 
         l_track = self.track.l_track
         if x_range is None:
@@ -438,9 +471,9 @@ class TrackSchematic:
         has_slider = scroll and x_range[1] - x_range[0] < l_track
         has_dof_buttons = scroll and self._dof_dependent
 
-        z_bottom, z_top = self._z_limits(damping)
+        z_bottom, z_top = self._z_limits(draw_damping)
         if ax is None:
-            width = _FIG_SIZE[0] + (_FIG_WIDTH_DOF if has_dof_buttons else 0)
+            width = _FIG_SIZE[0] + (_FIG_WIDTH_PANEL[bool(toggles)] if has_dof_buttons or toggles else 0)
             height = _FIG_SIZE[1] + _FIG_HEIGHT_PER_Z * (z_top - z_bottom - (_Z_TOP - _Z_BOTTOM_GROUND))
             fig, ax = plt.subplots(figsize=(width, height + (_FIG_HEIGHT_SCROLL if has_slider else 0)),
                                    layout='constrained')
@@ -448,15 +481,17 @@ class TrackSchematic:
             fig.get_layout_engine().set(w_pad=0.1)
 
         # Before the colorbars, which are then placed between the plot and the buttons.
-        panel = _dof_panel(ax) if has_dof_buttons else None
+        dof_panel, element_panel = _button_panel(ax, has_dof_buttons, toggles)
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
-        blocks, dof_artists, static = self._draw_static(ax, slots, damping, ramp_profile)
+        blocks, dof_artists, static = self._draw_static(ax, slots, draw_damping, ramp_profile)
         elements = _Elements(static=static, window=self._draw_window(ax, x_range, ramp_profile))
         if has_slider:
             self._add_scroll(ax, x_range, elements, ramp_profile)
-        buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
+        buttons = self._add_dof_buttons(ax, dof_panel, slots, blocks, dof_artists) if has_dof_buttons else None
+        if toggles:
+            _add_element_buttons(ax, element_panel, elements, toggles)
         if scroll and hover:
-            self._add_hover(ax, buttons, damping, ramp_profile)
+            self._add_hover(ax, elements, buttons, ramp_profile)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -507,7 +542,8 @@ class TrackSchematic:
     def _draw_posts(self, ax, rail_label) -> list:
         """Draw the measurement positions of all postprocessing instances with their common label.
 
-        Returns the arrows and the label.
+        Returns the arrows and the label. An invisible copy of the label keeps its space in the
+        layout if they are hidden.
         """
         artists, lines = [], []
         for k, post in enumerate(self._posts):
@@ -516,6 +552,7 @@ class TrackSchematic:
             arrows, text = _draw_measurement(ax, post, color, length)
             artists += arrows
             lines.append((color, text))
+        _hide(_post_label(ax, lines, rail_label))
         return [*artists, _post_label(ax, lines, rail_label)]
 
     def _draw_supports(self, ax, dof, blocks, slots=None) -> list:
@@ -637,19 +674,18 @@ class TrackSchematic:
         panel.dof_buttons = buttons
         return buttons
 
-    def _add_hover(self, ax, buttons=None, damping=False, ramp=None):
+    def _add_hover(self, ax, elements, buttons=None, ramp=None):
         """Show the values under the mouse in a box next to it.
 
         Over a block, the box shows the values of its support component; the buttons of the
-        degrees of freedom, if given, select the marked property. With damping, the box shows the
-        values of the boundary over a damping profile. With a ramp, it shows its values and those
-        of the moving excitation over the ramp profile.
+        degrees of freedom, if given, select the marked property. Over a damping profile, the box
+        shows the values of the boundary, over the ramp its values and those of the moving
+        excitation; both only while they are shown (see elements).
         """
         canvas = ax.figure.canvas
         layers = self._collect_layers(self.dof)  # positions and components, the same in any DOF
         discrete = self._positions is not None
         l_track = self.track.l_track
-        bound = self.bound if damping else None  # the damping profiles only if they are shown
         # Created once and then only updated: adding or removing an artist would redraw the whole
         # figure in interactive mode.
         box = _hover_box(ax)
@@ -668,7 +704,7 @@ class TrackSchematic:
             elif hit is not None and hit[0] == 'ramp':
                 _show_ramp(box, ramp, x)
             elif hit is not None:
-                _show_boundary(box, bound, hit[1], l_track, x)
+                _show_boundary(box, self.bound, hit[1], l_track, x)
             box.set_visible(hit is not None)
             canvas.restore_region(background)
             ax.draw_artist(box)
@@ -676,7 +712,10 @@ class TrackSchematic:
 
         def on_move(event):
             if event.inaxes is ax:
-                show(_hit(layers, l_track, bound, ramp, event.xdata, event.ydata), event.xdata)
+                # The damping profiles and the ramp count only while they are shown.
+                bound = self.bound if elements.shown('damping') else None
+                shown_ramp = ramp if elements.shown('ramp') else None
+                show(_hit(layers, l_track, bound, shown_ramp, event.xdata, event.ydata), event.xdata)
             else:
                 show(None)
 
@@ -745,6 +784,16 @@ class TrackSchematic:
         explicit = (self.pad_prop, self.sleeper_prop, self.ballast_prop)
         return tuple(default if prop is None else prop for prop, default in zip(explicit, _DOF_PROPS[dof],
                                                                                    strict=True))
+
+    def _toggles(self, damping=False, ramp=False) -> dict[str, bool]:
+        """Elements available for buttons by name, with whether they are shown at first."""
+        available = {
+            'nodes': (self.discr is not None, True),
+            'post': (bool(self._posts), True),
+            'damping': (self.bound is not None, damping),
+            'ramp': (isinstance(self.excit, RandomForce) and self.discr is not None, ramp),
+        }
+        return {name: shown for name, (is_available, shown) in available.items() if is_available}
 
     @property
     def _dof_dependent(self) -> bool:
@@ -838,7 +887,12 @@ def _label(ax, z, text):
 
 
 def _hide(artist):
-    """Make a text or patch invisible; it keeps its space in the layout."""
+    """Make a text, patch or box of texts invisible; it keeps its space in the layout."""
+    if isinstance(artist, AnnotationBbox):
+        artist.patch.set_color('none')
+        for text in artist.offsetbox.findobj(Text):
+            _hide(text)
+        return
     artist.set_color('none')
     if hasattr(artist, 'set_bbox'):
         artist.set_bbox(None)
@@ -1244,11 +1298,44 @@ def _draw_brace(ax, z_bottom, z_top) -> list:
                            transform=ax.get_yaxis_transform(), ha='right', va='center')]
 
 
-def _dof_panel(ax):
-    """Add an empty panel right of the plot for the buttons of the degrees of freedom."""
+def _button_panel(ax, dofs, elements) -> tuple:
+    """Add a panel right of the plot for the buttons of the degrees of freedom and of the elements.
+
+    Returns an empty area for each kind of buttons, None if they are not needed; the degrees of
+    freedom are on top.
+    """
+    # Rows of each area: one per button and one for the margins (see RadioButtons, CheckButtons)
+    dof_rows = len(_DOF_PROPS) + 1 if dofs else 0
+    element_rows = len(elements) + 1 if elements else 0
+    rows = dof_rows + element_rows + (_PANEL_GAP if dofs and elements else 0)
+    if rows == 0:
+        return None, None
+    width = _PANEL_WIDTH[bool(elements)]
     # Placed like a colorbar, so that the layout reserves space for it.
-    panel, _ = make_axes(ax, location='right', **_DOF_PANEL)
-    return panel
+    panel, _ = make_axes(ax, location='right', fraction=_PANEL_ROW * width, shrink=_PANEL_SHRINK, aspect=rows / width)
+    panel.set_axis_off()
+    return (panel.inset_axes((0, 1 - dof_rows / rows, 1, dof_rows / rows)) if dofs else None,
+            panel.inset_axes((0, 0, 1, element_rows / rows)) if elements else None)
+
+
+def _add_element_buttons(ax, panel, elements, shown):
+    """Add buttons that show or hide the elements; shown gives whether they are shown at first."""
+    from matplotlib.widgets import CheckButtons
+
+    for name, visible in shown.items():
+        elements.set_visible(name, visible)
+    names = list(shown)
+    buttons = CheckButtons(panel, [_ELEMENT_LABELS[name] for name in names], actives=list(shown.values()))
+    panel.set_title('Show', fontsize='small')
+
+    def show(_):
+        for name, visible in zip(names, buttons.get_status(), strict=True):
+            elements.set_visible(name, visible)
+        ax.figure.canvas.draw_idle()
+
+    buttons.on_clicked(show)
+    # The canvas holds the buttons only weakly; the panel keeps them alive.
+    panel.element_buttons = buttons
 
 
 def _fill_slot(slot, layer):

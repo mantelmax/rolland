@@ -152,19 +152,44 @@ def scroll(ax, button, times=1):
                                                                       button=button))
 
 
+def button_area(ax, title):
+    """Return the area of the buttons with the given title in the panel, None without them."""
+    areas = [child for a in ax.figure.axes for child in a.child_axes]
+    return next((a for a in areas if a.get_title() == title), None)
+
+
 def dof_panel(ax):
-    """Return the panel with the buttons of the degrees of freedom, None without buttons."""
-    return next((a for a in ax.figure.axes if a.get_title() == 'DOF'), None)
+    """Return the area with the buttons of the degrees of freedom, None without buttons."""
+    return button_area(ax, 'DOF')
 
 
-def click_dof(ax, dof):
-    """Simulate a click on the button label of a degree of freedom."""
+def click(ax, title, text):
+    """Simulate a click on the label of a button in the area with the given title."""
     ax.figure.canvas.draw()  # Positions of the labels
-    label = next(t for t in dof_panel(ax).texts if t.get_text() == dof)
+    label = next(t for t in button_area(ax, title).texts if t.get_text() == text)
     bbox = label.get_window_extent()
     event = MouseEvent('button_press_event', ax.figure.canvas, (bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2,
                        button=1)
     ax.figure.canvas.callbacks.process('button_press_event', event)
+
+
+def click_dof(ax, dof):
+    """Simulate a click on the button label of a degree of freedom."""
+    click(ax, 'DOF', dof)
+
+
+def click_element(ax, label):
+    """Simulate a click on the button label of an element."""
+    click(ax, 'Show', label)
+
+
+def element_buttons(ax):
+    """Return whether the element buttons are checked by label, None without them."""
+    area = button_area(ax, 'Show')
+    if area is None:
+        return None
+    buttons = area.element_buttons
+    return dict(zip([label.get_text() for label in buttons.labels], buttons.get_status(), strict=True))
 
 
 def marker_lines(ax, marker):
@@ -181,7 +206,8 @@ def arrows(ax, color):
 def post_label(ax):
     """Return the label of the measurement positions and its lines as (arrow symbol, text)."""
     (label,) = [box for box in ax.artists if isinstance(box, AnnotationBbox) and isinstance(box.offsetbox, VPacker)
-                and not box.get_animated()]  # not the hover box
+                and not box.get_animated()  # not the hover box
+                and box.patch.get_edgecolor()[3] > 0]  # not the invisible placeholder
     lines = [tuple(area.get_children()[0] for area in row.get_children()) for row in label.offsetbox.get_children()]
     return label, lines
 
@@ -191,10 +217,14 @@ def rail_label(ax):
     return next(t for t in ax.texts if t.get_text().startswith('Rail'))
 
 
+def profile_lines(ax, color):
+    """Return the solid lines of the given color, e.g. of the damping profiles (gray)."""
+    return [line for line in ax.lines if same_color(line.get_color(), color) and line.get_linestyle() == '-']
+
+
 def damping_profiles(ax):
     """Return the damping profiles as (x, z) from left to right."""
-    lines = [line for line in ax.lines if same_color(line.get_color(), 'gray') and line.get_linestyle() == '-']
-    return sorted((line.get_data() for line in lines), key=lambda data: data[0].min())
+    return sorted((line.get_data() for line in profile_lines(ax, 'gray')), key=lambda data: data[0].min())
 
 
 def with_positions(post_cls, x_eval):
@@ -674,7 +704,7 @@ def ramp_schematic(track, discr):
 
 def ramp_profile(ax):
     """Return the ramp profile as (x, z)."""
-    (line,) = [line for line in ax.lines if same_color(line.get_color(), 'tab:blue') and line.get_linestyle() == '-']
+    (line,) = profile_lines(ax, 'tab:blue')
     return line.get_data()
 
 
@@ -870,6 +900,84 @@ def test_dof_buttons_right_of_colorbars(varied_ballasted):
         assert all(cax.get_position().x1 < dof_panel(ax).get_position().x0 for cax in colorbar_axes(ax))
 
 
+# --- Buttons of the elements ------------------------------------------------------
+
+
+def test_element_buttons_for_available_elements(uniform_ballasted, discr):
+    """Only available elements get buttons; damping and ramp are shown at first only on request."""
+    assert element_buttons(TrackSchematic(track=uniform_ballasted).plot()) is None
+    assert element_buttons(TrackSchematic(track=uniform_ballasted, discr=discr).plot(scroll=False)) is None
+
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr, post=with_positions(TrackResponse, 5.0)).plot()
+    assert element_buttons(ax) == {'Nodes': True, 'Measurements': True}
+    ax = ramp_schematic(uniform_ballasted, discr).plot(damping=True)
+    assert element_buttons(ax) == {'Nodes': True, 'PML damping': True, 'Ramp': False}
+
+
+def test_element_buttons_below_dof_buttons(uniform_ballasted, discr):
+    """The element buttons are below those of the degrees of freedom, with extra figure width."""
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr).plot()
+    ax.figure.canvas.draw()
+    dofs, elements = dof_panel(ax).get_position(), button_area(ax, 'Show').get_position()
+    assert elements.y1 < dofs.y0
+    assert elements.x0 == pytest.approx(dofs.x0)
+    assert ax.figure.get_figwidth() == pytest.approx(14.2)
+
+
+def test_element_buttons_hide_and_show(uniform_ballasted, discr):
+    """The buttons hide and show the nodes and the measurement positions with their label."""
+    post = with_positions(TrackDecayRate, np.array([5.0, 6.0]))
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr, post=post).plot(x_range=(0.0, 8.0))
+    (nodes,) = marker_lines(ax, 'o')
+    measurements = [*arrows(ax, 'tab:red'), post_label(ax)[0]]
+
+    click_element(ax, 'Nodes')
+    assert not nodes.get_visible()
+    assert all(artist.get_visible() for artist in measurements)
+    click_element(ax, 'Measurements')
+    assert not any(artist.get_visible() for artist in measurements)
+    click_element(ax, 'Nodes')
+    assert nodes.get_visible()
+    assert element_buttons(ax) == {'Nodes': True, 'Measurements': False}
+
+
+def test_damping_and_ramp_drawn_hidden(uniform_ballasted, discr):
+    """With buttons, the damping profiles and the ramp are drawn hidden unless requested."""
+    ax = ramp_schematic(uniform_ballasted, discr).plot()
+    ramp = [*profile_lines(ax, 'tab:blue'), next(t for t in ax.texts if t.get_text() == 'Ramp')]
+    assert len(profile_lines(ax, 'gray')) == 2
+    assert not any(artist.get_visible() for artist in profile_lines(ax, 'gray') + ramp)
+
+    click_element(ax, 'PML damping')
+    click_element(ax, 'Ramp')
+    assert all(artist.get_visible() for artist in profile_lines(ax, 'gray') + ramp)
+
+
+def test_hidden_elements_stay_hidden_when_scrolling(uniform_ballasted, discr):
+    """Elements redrawn for a new section keep their visibility."""
+    ax = TrackSchematic(track=uniform_ballasted, discr=discr).plot(x_range=(0.0, 4.0))
+    click_element(ax, 'Nodes')
+    scroll(ax, 'up', times=5)  # New nodes for the section 2 m ... 6 m
+    (nodes,) = marker_lines(ax, 'o')
+    assert not nodes.get_visible()
+    click_element(ax, 'Nodes')
+    assert nodes.get_visible()
+
+
+def test_hiding_keeps_layout(uniform_ballasted):
+    """Hiding the measurement positions keeps the space of their label (the widest one)."""
+    post = with_positions(TrackDecayRate, np.array([5.0123, 10.4567]))  # Long label
+    ax = TrackSchematic(track=uniform_ballasted, post=post).plot()
+    for _ in range(2):  # The layout settles over the first draws
+        ax.figure.canvas.draw()
+    position = ax.get_position().bounds
+
+    click_element(ax, 'Measurements')
+    ax.figure.canvas.draw()
+    assert not post_label(ax)[0].get_visible()
+    assert ax.get_position().bounds == pytest.approx(position, abs=1e-3)
+
+
 # --- Hovering ---------------------------------------------------------------------
 
 
@@ -966,6 +1074,31 @@ def test_hover_box_hidden_when_scrolling(varied_ballasted):
     assert hover_lines(ax) is None
     hover(ax, *block_center(ax, 0, 3))
     assert hover_lines(ax)[0].startswith('Pad 4 of 60')
+
+
+def test_hover_only_over_shown_elements(uniform_ballasted, discr):
+    """Hovering shows the values of the damping profiles and the ramp only while they are shown."""
+    ax = ramp_schematic(uniform_ballasted, discr).plot()  # Both hidden at first
+    ax.figure.canvas.draw()
+    z = 2.95 + 0.25  # Above the top of the rail head, within the height of the profiles
+    x_damping, x_ramp = L_BOUND / 2, 4.0  # Left boundary domain, ramp at full force
+
+    for x in (x_damping, x_ramp):
+        hover(ax, x, z)
+        assert hover_lines(ax) is None
+
+    click_element(ax, 'PML damping')
+    click_element(ax, 'Ramp')
+    hover(ax, x_damping, z)
+    assert hover_lines(ax)[0] == f'PML left, 0 … {L_BOUND:g} m'
+    hover(ax, x_ramp, z)
+    assert hover_lines(ax)[0].startswith('Ramp')
+
+    click_element(ax, 'PML damping')
+    click_element(ax, 'Ramp')
+    for x in (x_damping, x_ramp):
+        hover(ax, x, z)
+        assert hover_lines(ax) is None
 
 
 @pytest.mark.parametrize('options', [{'scroll': False}, {'hover': False}])
