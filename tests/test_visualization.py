@@ -655,6 +655,77 @@ def test_grid_and_postprocessing_of_other_track(uniform_ballasted, varied_slab, 
         TrackSchematic(track=varied_slab, post=response)
 
 
+def test_boundary_of_other_grid(uniform_ballasted, discr):
+    """Together with the grid, the boundary must be the one of the grid, not just an equal one."""
+    assert TrackSchematic(track=uniform_ballasted, bound=discr.bound, discr=discr).bound is discr.bound
+    with pytest.raises(ValueError, match='discr.bound'):
+        TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND), discr=discr)
+
+
+# --- Ramp of a moving excitation --------------------------------------------------
+
+
+def ramp_schematic(track, discr):
+    """Schematic of a moving excitation (30 m/s, 50 kN) over the simulation time of the grid."""
+    excit = RandomForce(v=30.0, F_stat_z=5e4, F_stat_y=0.0)
+    return TrackSchematic(track=track, excit=excit, bound=discr.bound, discr=discr)
+
+
+def ramp_profile(ax):
+    """Return the ramp profile as (x, z)."""
+    (line,) = [line for line in ax.lines if same_color(line.get_color(), 'tab:blue') and line.get_linestyle() == '-']
+    return line.get_data()
+
+
+def test_ramp_follows_simulation(uniform_ballasted, discr, monkeypatch):
+    """The ramp profile shows the force of the simulation along the path of the wheel.
+
+    Without noise, the simulated force is the static force times the ramp.
+    """
+    schematic = ramp_schematic(uniform_ballasted, discr)
+    ax = schematic.plot(ramp=True)
+    monkeypatch.setattr(np.random, 'normal', lambda **kwargs: np.zeros(kwargs['size']))
+    force_z = schematic.excit.calc_rnd_forcearray(discr.nt)[0]
+
+    x, z = ramp_profile(ax)
+    height = z - 2.95  # Above the top of the rail head
+    np.testing.assert_allclose(x, L_BOUND + 30.0 * np.arange(discr.nt) * discr.dt)  # From the start position
+    np.testing.assert_allclose(height / height.max(), force_z / 5e4)
+
+
+def test_ramp_label_in_visible_section(uniform_ballasted, discr):
+    """The ramp is labeled where it is visible, also after scrolling."""
+    assert texts(ramp_schematic(uniform_ballasted, discr).plot(ramp=True)).count('Ramp') == 1
+
+    ax = ramp_schematic(uniform_ballasted, discr).plot(x_range=(5.0, 10.0), ramp=True)  # Ramp at 2 ... 3.2 m
+    assert 'Ramp' not in texts(ax)
+    scroll(ax, 'down', times=10)  # Section 0 m ... 5 m
+    assert texts(ax).count('Ramp') == 1
+
+
+def test_ramp_values_on_hover(uniform_ballasted, discr):
+    """Hovering over the ramp shows its range, the end of the simulation and the excitation."""
+    ax = ramp_schematic(uniform_ballasted, discr).plot(ramp=True)
+    ax.figure.canvas.draw()  # Background onto which the box is drawn
+    z = 2.95 + 0.25  # Above the top of the rail head, within the height of the profile
+
+    hover(ax, 4.0, z)  # Full force, before the end of the simulation at 5 m
+    assert hover_lines(ax) == ['Ramp, 2 … 3.2 m (0.04 s)', 'end of simulation: x = 5 m (0.1 s)', 'z_e = 0 m',
+                               'y_e = 0 m', 'v = 30 m/s', 'F_stat_z = 50 kN', 'F_stat_y = 0 N']
+    hover(ax, 6.0, z)  # Beyond the end of the simulation
+    assert hover_lines(ax) is None
+
+
+@pytest.mark.parametrize(('options', 'match'), [
+    ({'excit': GaussianImpulse(x_excit=5.0)}, 'moving excitation'),
+    ({'excit': RandomForce(v=30.0, F_stat_z=5e4, F_stat_y=0.0), 'bound': CFSPML(l_bound=L_BOUND)}, 'discr'),
+])
+def test_ramp_requires_moving_excitation_and_grid(uniform_ballasted, options, match):
+    """The ramp requires a moving excitation and the simulation time of a grid."""
+    with pytest.raises(ValueError, match=match):
+        TrackSchematic(track=uniform_ballasted, **options).plot(ramp=True)
+
+
 # --- Scrolling --------------------------------------------------------------------
 
 

@@ -49,6 +49,7 @@ _Z_NODES = (_Z_RAIL[1] + _Z_RAIL[2]) / 2  # grid nodes in the middle of the rail
 _Z_DAMPING = 1.0  # height of the damping profiles above the rail at the track ends
 _Z_DAMPING_GAP = 0.1  # space between the damping profiles and the boundary labels
 _DAMPING_SAMPLES = 200  # points per damping profile
+_Z_RAMP = 1.0  # height of the ramp profile above the rail at the full force (below the labels at the top)
 
 # New figures keep the scale of the vertical layout: more vertical range makes them taller.
 _FIG_SIZE = (12, 4)  # size for the range _Z_BOTTOM_GROUND … _Z_TOP [inch]
@@ -107,6 +108,8 @@ _UNITS = {
 }
 # Units of the boundary values.
 _BOUND_UNITS = {'a': '1/s', 'alpha': '1/s', 'l_bound': 'm'}
+# Units of the values of a moving excitation.
+_EXCIT_UNITS = {'v': 'm/s', 'F_stat_z': 'N', 'F_stat_y': 'N', 'z_e': 'm', 'y_e': 'm'}
 
 # Unit curly brace as (depth, position) control points; the tip points away from the track.
 _BRACE_VERTS = (
@@ -126,6 +129,11 @@ _BRACE_CODES = (
 _WHEEL_PARTS = ((1.1, '0.6'), (0.975, '0.4'), (0.8, '0.55'), (0.28, '0.7'))
 _WHEEL_SCALE = 20  # points per relative radius; wheel and force symbols keep their size when zooming
 _FORCE_LENGTH = 40  # length of the force arrow in points
+
+# Ramp of the force of a moving excitation, drawn like the damping profiles. It mirrors the ramp
+# hard-coded in RandomForce.calc_rnd_forcearray (see _ramp_factor).
+_RAMP_FRACTION = 0.4  # the force rises linearly over this fraction of the time steps
+_RAMP_COLOR = 'tab:blue'
 
 # Measurement positions as arrows onto the rail, one color per postprocessing instance. Further
 # instances get shorter arrows on top, so that coinciding arrows remain visible as color segments.
@@ -156,6 +164,21 @@ class _Layer:
     def varies(self) -> bool:
         """Whether the shown property differs between the mounting positions."""
         return not np.isclose(self.values.min(), self.values.max())
+
+
+@dataclass(kw_only=True)
+class _Ramp:
+    """Ramp of the force of a moving excitation along the path of the wheel."""
+
+    excit: RandomForce
+    t: np.ndarray  # time of each time step of the simulation [s]
+    x: np.ndarray  # position of the wheel [m]
+    factor: np.ndarray  # force relative to the full force
+
+    @property
+    def end(self) -> int:
+        """Index of the first time step with the full force (end of the ramp)."""
+        return int(np.argmax(self.factor == self.factor.max()))
 
 
 @dataclass
@@ -191,7 +214,10 @@ class TrackSchematic:
     Optionally, the excitation and the boundary domains are shown. A stationary impulse is
     drawn as force arrow (vertical) or force symbol (lateral) at its position. A moving
     excitation is drawn as wheel at its start position, the end of the left boundary domain,
-    together with its velocity. The boundary domains (PML) at both track ends are shaded.
+    together with its velocity. With a grid, its force can optionally be drawn above the rail
+    along the path of the wheel during the simulation, ramping up to the full force; in
+    interactive plots, hovering over this ramp shows its values. The boundary domains (PML) at
+    both track ends are shaded.
     Optionally, their damping profiles are drawn above the rail, rising from the inner edge of
     each boundary domain towards the track end; in interactive plots, hovering over a profile
     shows the values of the boundary.
@@ -217,8 +243,10 @@ class TrackSchematic:
         :class:`~rolland.excitation.RandomForce`).
     bound : CFSPML, optional
         Boundary instance whose boundary domains are shown. Required for a moving excitation.
+        Together with ``discr``, it must be the boundary of the grid (``discr.bound``).
     discr : DomSetup, optional
-        Domain setup whose grid nodes are shown.
+        Domain setup whose grid nodes are shown. Its simulation time gives the path of a moving
+        excitation for its ramp (see :meth:`plot`).
     post : TrackResponse or TrackDecayRate or list of them, optional
         Postprocessing instance(s) whose measurement positions are shown.
     dof : {'z', 'y', 'x', 'xr', 'yr', 'zr'}, default='z'
@@ -266,6 +294,16 @@ class TrackSchematic:
 
     >>> ax = schematic.plot(scroll=False, damping=True)
 
+    With the ramp of a moving excitation over the simulation time of a grid:
+
+    >>> from rolland.domainsetup import DomSetup
+    >>> from rolland.excitation import RandomForce
+
+    >>> discr = DomSetup(track=track, bound=CFSPML())
+    >>> excit = RandomForce(v=30.0, F_stat_z=50e3, F_stat_y=0.0)
+    >>> schematic = TrackSchematic(track=track, excit=excit, bound=discr.bound, discr=discr)
+    >>> ax = schematic.plot(x_range=(5, 20), ramp=True)
+
     With grid nodes and the measurement positions of a track decay rate:
 
     >>> from rolland.postprocessing import TrackDecayRate
@@ -300,6 +338,9 @@ class TrackSchematic:
         if self.discr is not None and self.discr.track is not self.track:
             msg = 'The grid (discr) belongs to a different track.'
             raise ValueError(msg)
+        if self.discr is not None and self.bound is not None and self.discr.bound is not self.bound:
+            msg = 'The boundary (bound) is not the one of the grid (discr): pass bound=discr.bound.'
+            raise ValueError(msg)
         for post in self._posts:
             self._check_post(post)
 
@@ -316,7 +357,7 @@ class TrackSchematic:
             msg = 'The track response has no fixed position (moving excitation or analytical result).'
             raise ValueError(msg)
 
-    def plot(self, ax=None, x_range=None, scroll=True, hover=True, damping=False):
+    def plot(self, ax=None, x_range=None, scroll=True, hover=True, damping=False, ramp=False):
         """Plot the schematic of the track.
 
         Parameters
@@ -337,11 +378,19 @@ class TrackSchematic:
             If True and ``scroll`` is True, hovering over a support block shows all values of its
             component (e.g. of a pad) next to it; the property represented by the color
             intensity is marked. Likewise, hovering over a damping profile shows the values of
-            the boundary, e.g. the maximum damping coefficient and the polynomial exponent.
+            the boundary, e.g. the maximum damping coefficient and the polynomial exponent, and
+            hovering over the ramp shows its range and the values of the moving excitation.
         damping : bool, default=False
             If True, the damping profiles of the boundary domains are drawn above the rail. Their
             height is proportional to the damping coefficient, which rises from zero at the inner
             edge of a boundary domain to its maximum at the track end. Requires ``bound``.
+        ramp : bool, default=False
+            If True, the force of a moving excitation is drawn above the rail along the path of
+            the wheel, from its start position to its position at the end of the simulation. The
+            height is proportional to the force relative to the full force: it ramps up at the
+            start to avoid an initial impulse. Requires a moving excitation
+            (:class:`~rolland.excitation.RandomForce`) and ``discr``, whose simulation time
+            gives the path.
 
         Returns
         -------
@@ -356,6 +405,13 @@ class TrackSchematic:
         if damping and self.bound is None:
             msg = 'A boundary (bound) is required to show the damping profiles.'
             raise ValueError(msg)
+        if ramp and not isinstance(self.excit, RandomForce):
+            msg = 'A moving excitation (excit) is required to show the ramp.'
+            raise ValueError(msg)
+        if ramp and self.discr is None:
+            msg = 'A grid (discr) is required to show the ramp: its simulation time gives the path of the wheel.'
+            raise ValueError(msg)
+        ramp_profile = self._ramp() if ramp else None
 
         l_track = self.track.l_track
         if x_range is None:
@@ -376,13 +432,13 @@ class TrackSchematic:
         # Before the colorbars, which are then placed between the plot and the buttons.
         panel = _dof_panel(ax) if has_dof_buttons else None
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
-        blocks, dof_artists = self._draw_static(ax, slots, damping)
-        window_artists = self._draw_window(ax, x_range)
+        blocks, dof_artists = self._draw_static(ax, slots, damping, ramp_profile)
+        window_artists = self._draw_window(ax, x_range, ramp_profile)
         if has_slider:
-            self._add_scroll(ax, x_range, window_artists)
+            self._add_scroll(ax, x_range, window_artists, ramp_profile)
         buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
         if scroll and hover:
-            self._add_hover(ax, buttons, damping)
+            self._add_hover(ax, buttons, damping, ramp_profile)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -391,7 +447,7 @@ class TrackSchematic:
         ax.set_xlabel('Track position [m]')
         return ax
 
-    def _draw_static(self, ax, slots=None, damping=False) -> tuple[list, list]:
+    def _draw_static(self, ax, slots=None, damping=False, ramp=None) -> tuple[list, list]:
         """Draw everything that does not depend on the shown section.
 
         Returns the blocks of the support layers and the other artists that depend on the degree
@@ -417,6 +473,8 @@ class TrackSchematic:
             grid = self.discr.grid
             rail_text += f'\n{grid.shape[0]} nodes, Δx = {grid.spacing[0]:.4g} m'
         rail_label = _draw_rail(ax, l_track, rail_text)
+        if ramp is not None:  # Below the wheel
+            _draw_ramp(ax, ramp)
         if isinstance(self.excit, RandomForce):
             _draw_wheel(ax, self.bound.l_bound, self.excit.v)
         elif isinstance(self.excit, GaussianImpulse):
@@ -484,7 +542,7 @@ class TrackSchematic:
                                         rotation_mode='anchor', ha='center', va='top', fontsize='small', color='none')
         return slots
 
-    def _draw_window(self, ax, x_range) -> list:
+    def _draw_window(self, ax, x_range, ramp=None) -> list:
         """Draw the elements that depend on the shown section and return them."""
         artists = []
         positions = self._positions
@@ -500,9 +558,11 @@ class TrackSchematic:
             artists += _draw_nodes(ax, self._nodes, border, x_range)
         if self.bound is not None:
             artists += _label_boundary(ax, self.track.l_track, self.bound, x_range)
+        if ramp is not None:
+            artists += _label_ramp(ax, ramp, x_range)
         return artists
 
-    def _add_scroll(self, ax, x_range, window_artists):
+    def _add_scroll(self, ax, x_range, window_artists, ramp=None):
         """Add a slider and mouse wheel control that move the shown section along the track."""
         from matplotlib.widgets import Slider
 
@@ -513,7 +573,7 @@ class TrackSchematic:
         def show(start):
             for artist in window_artists:
                 artist.remove()
-            window_artists[:] = self._draw_window(ax, (start, start + width))
+            window_artists[:] = self._draw_window(ax, (start, start + width), ramp)
             ax.set_xlim(start, start + width)
             slider.valtext.set_text(f'{start:.1f} … {start + width:.1f} m')
             ax.figure.canvas.draw_idle()
@@ -550,12 +610,13 @@ class TrackSchematic:
         panel.dof_buttons = buttons
         return buttons
 
-    def _add_hover(self, ax, buttons=None, damping=False):
+    def _add_hover(self, ax, buttons=None, damping=False, ramp=None):
         """Show the values under the mouse in a box next to it.
 
         Over a block, the box shows the values of its support component; the buttons of the
         degrees of freedom, if given, select the marked property. With damping, the box shows the
-        values of the boundary over a damping profile.
+        values of the boundary over a damping profile. With a ramp, it shows its values and those
+        of the moving excitation over the ramp profile.
         """
         canvas = ax.figure.canvas
         layers = self._collect_layers(self.dof)  # positions and components, the same in any DOF
@@ -577,6 +638,8 @@ class TrackSchematic:
             if hit is not None and hit[0] == 'block':
                 dof = buttons.value_selected if buttons is not None else self.dof
                 _show_values(box, layers[hit[1]], hit[2], self._props(dof)[hit[1]], discrete, x)
+            elif hit is not None and hit[0] == 'ramp':
+                _show_ramp(box, ramp, x)
             elif hit is not None:
                 _show_boundary(box, bound, hit[1], l_track, x)
             box.set_visible(hit is not None)
@@ -586,7 +649,7 @@ class TrackSchematic:
 
         def on_move(event):
             if event.inaxes is ax:
-                show(_hit(layers, l_track, bound, event.xdata, event.ydata), event.xdata)
+                show(_hit(layers, l_track, bound, ramp, event.xdata, event.ydata), event.xdata)
             else:
                 show(None)
 
@@ -627,6 +690,13 @@ class TrackSchematic:
                 z_top = max(z_top, _Z_RAIL[-1] + _Z_DAMPING + _Z_DAMPING_GAP)
             z_top += _Z_LABEL_ROW
         return (_Z_BOTTOM if spacing_dims else _Z_BOTTOM_GROUND), z_top
+
+    def _ramp(self) -> _Ramp:
+        """Return the ramp of the moving excitation over the simulation time of the grid."""
+        t = np.arange(self.discr.nt) * self.discr.dt
+        # From the start position of the wheel; at the track end, the wheel stops.
+        x = np.minimum(self.bound.l_bound + self.excit.v * t, self.track.l_track)
+        return _Ramp(excit=self.excit, t=t, x=x, factor=_ramp_factor(self.discr.nt))
 
     @property
     def _nodes(self):
@@ -797,16 +867,19 @@ def _hit_block(layers, x, z) -> tuple[int, int] | None:
     return None
 
 
-def _hit(layers, l_track, bound, x, z) -> tuple | None:
+def _hit(layers, l_track, bound, ramp, x, z) -> tuple | None:
     """Return what is at (x, z), None if there are no values to show there.
 
-    A block is given as ('block', layer index, block index), a damping profile as ('bound', index
-    of the boundary domain). Damping profiles count only if bound is given; each covers its
-    boundary domain from the top of the rail up to its maximum height.
+    A block is given as ('block', layer index, block index), the ramp as ('ramp',), a damping
+    profile as ('bound', index of the boundary domain). The ramp and the damping profiles count
+    only if given; each profile covers its range from the top of the rail up to its maximum
+    height. The ramp is drawn on top of the damping profiles.
     """
     block = _hit_block(layers, x, z)
     if block is not None:
         return ('block', *block)
+    if ramp is not None and _Z_RAIL[-1] <= z <= _Z_RAIL[-1] + _Z_RAMP and ramp.x[0] <= x <= ramp.x[-1]:
+        return ('ramp',)
     if bound is not None and _Z_RAIL[-1] <= z <= _Z_RAIL[-1] + _Z_DAMPING:
         for i, (x0, x1) in enumerate(_boundary_domains(l_track, bound.l_bound)):
             if x0 <= x <= x1:
@@ -854,6 +927,17 @@ def _show_boundary(box, bound, index, l_track, x):
     values.set_text('\n'.join(f'{name} = {_sci(value)} {_BOUND_UNITS.get(name, "")}'.rstrip()
                               for name, value in _numeric_values(bound)))
     _place_box(box, x, _Z_RAIL[-1] + _Z_DAMPING / 2)
+
+
+def _show_ramp(box, ramp, x):
+    """Fill the box with the values of the ramp and of the moving excitation; place it next to x."""
+    end = ramp.end
+    title, values = box.offsetbox.get_children()
+    title.set_text(f'Ramp, {ramp.x[0]:.4g} … {ramp.x[end]:.4g} m ({ramp.t[end]:.4g} s)')
+    lines = [f'end of simulation: x = {ramp.x[-1]:.4g} m ({ramp.t[-1]:.4g} s)']
+    lines += [f'{name} = {_fmt(value, _EXCIT_UNITS.get(name, ""))}' for name, value in _numeric_values(ramp.excit)]
+    values.set_text('\n'.join(lines))
+    _place_box(box, x, _Z_RAIL[-1] + _Z_RAMP / 2)
 
 
 def _place_box(box, x, z):
@@ -1032,6 +1116,36 @@ def _draw_wheel(ax, x, v):
     ax.annotate(f'v = {v:g} m/s', xy=(x, _Z_RAIL[-1]), xytext=(r_flange + 6, r_tread), textcoords='offset points',
                 ha='left', va='center', fontsize='small',
                 bbox={'boxstyle': 'rarrow,pad=0.4', 'fc': '0.85', 'ec': 'none'})
+
+
+def _ramp_factor(nt) -> np.ndarray:
+    """Return the force of a moving excitation relative to the full force per time step.
+
+    Mirrors the ramp hard-coded in RandomForce.calc_rnd_forcearray; to be replaced by the ramp of
+    the excitation once it can be configured.
+    """
+    ramp_len = int(_RAMP_FRACTION * nt)
+    return np.concatenate([np.linspace(1 / ramp_len, 1.0, ramp_len), np.ones(nt - ramp_len)])
+
+
+def _draw_ramp(ax, ramp):
+    """Draw the ramp as profile above the rail along the path of the wheel.
+
+    The height is proportional to the force relative to the full force; it reaches _Z_RAMP at the
+    full force.
+    """
+    z = _Z_RAIL[-1] + _Z_RAMP * ramp.factor
+    ax.fill_between(ramp.x, _Z_RAIL[-1], z, facecolor=_RAMP_COLOR, alpha=0.2, edgecolor='none')
+    ax.plot(ramp.x, z, color=_RAMP_COLOR, linewidth=1.2)
+
+
+def _label_ramp(ax, ramp, x_range) -> list:
+    """Label the visible part of the ramp above its profile and return the label."""
+    lo, hi = max(ramp.x[0], x_range[0]), min(ramp.x[ramp.end], x_range[1])
+    if lo >= hi:
+        return []
+    return [ax.annotate('Ramp', xy=((lo + hi) / 2, _Z_RAIL[-1] + _Z_RAMP), xytext=(0, 2), textcoords='offset points',
+                        ha='center', va='bottom', fontsize='small', color=_RAMP_COLOR)]
 
 
 def _draw_force(ax, x, direction):
