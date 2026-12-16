@@ -37,7 +37,6 @@ from .track import (
 _Z_TOP = 3.1
 _Z_TOP_EXCIT = 4.3  # upper limit if an excitation is shown
 _Z_LABEL_ROW = 0.35  # additional space at the top for the boundary labels
-_Z_LABEL_LINE = 0.2  # additional space for the second line of the boundary labels
 _Z_BOTTOM = -1.1  # lower limit if spacings are labeled, otherwise just below the ground
 _Z_GROUND = -0.25
 _Z_BOTTOM_GROUND = _Z_GROUND - 0.15  # lower limit just below the ground
@@ -106,6 +105,8 @@ _UNITS = {
     'Bs': ('Nm²', 'Nm²'),
     **dict.fromkeys(('lengs', 'heights', 'equ_wdths', 'z_st', 'z_sb', 'y_sc'), ('m', 'm')),
 }
+# Units of the boundary values.
+_BOUND_UNITS = {'a': '1/s', 'alpha': '1/s', 'l_bound': 'm'}
 
 # Unit curly brace as (depth, position) control points; the tip points away from the track.
 _BRACE_VERTS = (
@@ -192,7 +193,8 @@ class TrackSchematic:
     excitation is drawn as wheel at its start position, the end of the left boundary domain,
     together with its velocity. The boundary domains (PML) at both track ends are shaded.
     Optionally, their damping profiles are drawn above the rail, rising from the inner edge of
-    each boundary domain towards the track end.
+    each boundary domain towards the track end; in interactive plots, hovering over a profile
+    shows the values of the boundary.
 
     Likewise, the grid nodes and the measurement positions of postprocessing results can be
     shown. The nodes are drawn at their positions in the simulation as dots on the rail, in
@@ -334,12 +336,12 @@ class TrackSchematic:
         hover : bool, default=True
             If True and ``scroll`` is True, hovering over a support block shows all values of its
             component (e.g. of a pad) next to it; the property represented by the color
-            intensity is marked.
+            intensity is marked. Likewise, hovering over a damping profile shows the values of
+            the boundary, e.g. the maximum damping coefficient and the polynomial exponent.
         damping : bool, default=False
             If True, the damping profiles of the boundary domains are drawn above the rail. Their
             height is proportional to the damping coefficient, which rises from zero at the inner
-            edge of a boundary domain to its maximum at the track end; the boundary labels give
-            the maximum and the polynomial exponent. Requires ``bound``.
+            edge of a boundary domain to its maximum at the track end. Requires ``bound``.
 
         Returns
         -------
@@ -375,12 +377,12 @@ class TrackSchematic:
         panel = _dof_panel(ax) if has_dof_buttons else None
         slots = self._reserve_dof_space(ax) if has_dof_buttons else None
         blocks, dof_artists = self._draw_static(ax, slots, damping)
-        window_artists = self._draw_window(ax, x_range, damping)
+        window_artists = self._draw_window(ax, x_range)
         if has_slider:
-            self._add_scroll(ax, x_range, window_artists, damping)
+            self._add_scroll(ax, x_range, window_artists)
         buttons = self._add_dof_buttons(ax, panel, slots, blocks, dof_artists) if has_dof_buttons else None
         if scroll and hover:
-            self._add_hover(ax, buttons)
+            self._add_hover(ax, buttons, damping)
 
         ax.set_xlim(x_range)
         ax.set_ylim(z_bottom, z_top)
@@ -482,7 +484,7 @@ class TrackSchematic:
                                         rotation_mode='anchor', ha='center', va='top', fontsize='small', color='none')
         return slots
 
-    def _draw_window(self, ax, x_range, damping=False) -> list:
+    def _draw_window(self, ax, x_range) -> list:
         """Draw the elements that depend on the shown section and return them."""
         artists = []
         positions = self._positions
@@ -497,10 +499,10 @@ class TrackSchematic:
             border = self.discr.bound_dom.border[0] if self.bound is not None else (0, 0)
             artists += _draw_nodes(ax, self._nodes, border, x_range)
         if self.bound is not None:
-            artists += _label_boundary(ax, self.track.l_track, self.bound, x_range, damping)
+            artists += _label_boundary(ax, self.track.l_track, self.bound, x_range)
         return artists
 
-    def _add_scroll(self, ax, x_range, window_artists, damping=False):
+    def _add_scroll(self, ax, x_range, window_artists):
         """Add a slider and mouse wheel control that move the shown section along the track."""
         from matplotlib.widgets import Slider
 
@@ -511,7 +513,7 @@ class TrackSchematic:
         def show(start):
             for artist in window_artists:
                 artist.remove()
-            window_artists[:] = self._draw_window(ax, (start, start + width), damping)
+            window_artists[:] = self._draw_window(ax, (start, start + width))
             ax.set_xlim(start, start + width)
             slider.valtext.set_text(f'{start:.1f} … {start + width:.1f} m')
             ax.figure.canvas.draw_idle()
@@ -548,29 +550,35 @@ class TrackSchematic:
         panel.dof_buttons = buttons
         return buttons
 
-    def _add_hover(self, ax, buttons=None):
-        """Show the values of the support component under the mouse in a box next to its block.
+    def _add_hover(self, ax, buttons=None, damping=False):
+        """Show the values under the mouse in a box next to it.
 
-        The buttons of the degrees of freedom, if given, select the marked property.
+        Over a block, the box shows the values of its support component; the buttons of the
+        degrees of freedom, if given, select the marked property. With damping, the box shows the
+        values of the boundary over a damping profile.
         """
         canvas = ax.figure.canvas
         layers = self._collect_layers(self.dof)  # positions and components, the same in any DOF
         discrete = self._positions is not None
+        l_track = self.track.l_track
+        bound = self.bound if damping else None  # the damping profiles only if they are shown
         # Created once and then only updated: adding or removing an artist would redraw the whole
         # figure in interactive mode.
         box = _hover_box(ax)
-        hit = None  # layer and block index of the shown values
+        hit = None  # shown values, see _hit
         background = None  # figure without the box, onto which only the box is drawn (blitting)
 
         def show(new_hit, x=None):
-            """Show the values of a block (None: none), drawing only the box onto the background."""
+            """Show the values of a hit (None: none), drawing only the box onto the background."""
             nonlocal hit
             if new_hit == hit or background is None:
                 return
             hit = new_hit
-            if hit is not None:
+            if hit is not None and hit[0] == 'block':
                 dof = buttons.value_selected if buttons is not None else self.dof
-                _show_values(box, layers[hit[0]], hit[1], self._props(dof)[hit[0]], discrete, x)
+                _show_values(box, layers[hit[1]], hit[2], self._props(dof)[hit[1]], discrete, x)
+            elif hit is not None:
+                _show_boundary(box, bound, hit[1], l_track, x)
             box.set_visible(hit is not None)
             canvas.restore_region(background)
             ax.draw_artist(box)
@@ -578,7 +586,7 @@ class TrackSchematic:
 
         def on_move(event):
             if event.inaxes is ax:
-                show(_hit_block(layers, event.xdata, event.ydata), event.xdata)
+                show(_hit(layers, l_track, bound, event.xdata, event.ydata), event.xdata)
             else:
                 show(None)
 
@@ -615,8 +623,8 @@ class TrackSchematic:
         if self.bound is not None:
             if damping:
                 # The damping profiles lie beside the arrows (in the boundary domains), below the
-                # labels with their second line.
-                z_top = max(z_top, _Z_RAIL[-1] + _Z_DAMPING + _Z_DAMPING_GAP) + _Z_LABEL_LINE
+                # labels.
+                z_top = max(z_top, _Z_RAIL[-1] + _Z_DAMPING + _Z_DAMPING_GAP)
             z_top += _Z_LABEL_ROW
         return (_Z_BOTTOM if spacing_dims else _Z_BOTTOM_GROUND), z_top
 
@@ -789,8 +797,25 @@ def _hit_block(layers, x, z) -> tuple[int, int] | None:
     return None
 
 
+def _hit(layers, l_track, bound, x, z) -> tuple | None:
+    """Return what is at (x, z), None if there are no values to show there.
+
+    A block is given as ('block', layer index, block index), a damping profile as ('bound', index
+    of the boundary domain). Damping profiles count only if bound is given; each covers its
+    boundary domain from the top of the rail up to its maximum height.
+    """
+    block = _hit_block(layers, x, z)
+    if block is not None:
+        return ('block', *block)
+    if bound is not None and _Z_RAIL[-1] <= z <= _Z_RAIL[-1] + _Z_DAMPING:
+        for i, (x0, x1) in enumerate(_boundary_domains(l_track, bound.l_bound)):
+            if x0 <= x <= x1:
+                return ('bound', i)
+    return None
+
+
 def _hover_box(ax) -> AnnotationBbox:
-    """Add an empty, invisible box for the values of a component and return it.
+    """Add an empty, invisible box for the values of a component or boundary and return it.
 
     The box is drawn on its own onto the figure (blitting) and does not affect the layout.
     """
@@ -808,15 +833,36 @@ def _hover_box(ax) -> AnnotationBbox:
 def _show_values(box, layer, index, prop, discrete, x):
     """Fill the box with the values of the component of a block and place it next to position x.
 
-    The shown property is marked. In the right half of the plot, the box is left of x. It is
-    shifted down or up where it would extend beyond the figure (top-aligned if it is taller).
+    The shown property is marked.
     """
     title, values = box.offsetbox.get_children()
     title.set_text(f'{layer.label} {index + 1} of {layer.x.size}, x = {layer.x[index]:.4g} m' if discrete
                    else layer.label)
     values.set_text('\n'.join(f'{name} = {_fmt(value, _unit(name, discrete))}' + (' ◀' if name == prop else '')
                               for name, value in _numeric_values(layer.components[index])))
-    box.xy = (x, sum(layer.z) / 2)
+    _place_box(box, x, sum(layer.z) / 2)
+
+
+def _show_boundary(box, bound, index, l_track, x):
+    """Fill the box with the values of the boundary and place it next to position x.
+
+    The index selects the boundary domain (left, right) given in the title.
+    """
+    x0, x1 = _boundary_domains(l_track, bound.l_bound)[index]
+    title, values = box.offsetbox.get_children()
+    title.set_text(f'PML {("left", "right")[index]}, {x0:.4g} … {x1:.4g} m')
+    values.set_text('\n'.join(f'{name} = {_sci(value)} {_BOUND_UNITS.get(name, "")}'.rstrip()
+                              for name, value in _numeric_values(bound)))
+    _place_box(box, x, _Z_RAIL[-1] + _Z_DAMPING / 2)
+
+
+def _place_box(box, x, z):
+    """Place the filled box next to the point (x, z).
+
+    In the right half of the plot, the box is left of x. It is shifted down or up where it would
+    extend beyond the figure (top-aligned if it is taller).
+    """
+    box.xy = (x, z)
     box.xybox = (_HOVER_GAP, 0)
     ax = box.axes
     extent = box.get_window_extent()  # in pixels
@@ -855,11 +901,9 @@ def _draw_damping(ax, l_track, bound):
         ax.plot(x, z, color='gray', linewidth=1.2)
 
 
-def _label_boundary(ax, l_track, bound, x_range, damping=False) -> list:
+def _label_boundary(ax, l_track, bound, x_range) -> list:
     """Label the visible parts of the boundary domains and return the labels."""
     text = f'PML ({bound.l_bound:g} m)'
-    if damping:
-        text += f'\n$\\sigma_\\mathrm{{max}}$ = {_sci(bound.a)} 1/s, $m$ = {bound.m:g}'
     labels = []
     for x0, x1 in _boundary_domains(l_track, bound.l_bound):
         lo, hi = max(x0, x_range[0]), min(x1, x_range[1])
@@ -871,11 +915,11 @@ def _label_boundary(ax, l_track, bound, x_range, damping=False) -> list:
 
 
 def _sci(value) -> str:
-    """Format a value in scientific notation (mathtext), e.g. '10^5' or '2.5·10^5'."""
+    """Format a value, from 1000 on in scientific notation (mathtext), e.g. '7' or '2.5·10^5'."""
+    if abs(value) < _PREFIX_MIN:
+        return f'{value:.4g}'
     mantissa, exponent = f'{value:.3e}'.split('e')
     mantissa, exponent = mantissa.rstrip('0').rstrip('.'), int(exponent)
-    if exponent == 0:
-        return mantissa
     power = f'10^{{{exponent}}}'
     return f'${power}$' if mantissa == '1' else f'${mantissa} \\cdot {power}$'
 

@@ -407,38 +407,50 @@ def test_damping_profiles_require_boundary(uniform_ballasted):
 
 
 @pytest.mark.parametrize(('a', 'expected'), [(1e5, '$10^{5}$'), (2.5e5, r'$2.5 \cdot 10^{5}$')])
-def test_damping_label(uniform_ballasted, a, expected):
-    """The boundary labels give the maximum damping coefficient and the exponent of the profiles."""
-    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND, a=a)).plot(scroll=False,
-                                                                                         damping=True)
-    assert texts(ax).count(f'PML ({L_BOUND:g} m)\n$\\sigma_\\mathrm{{max}}$ = {expected} 1/s, $m$ = 7') == 2
+def test_damping_values_on_hover(uniform_ballasted, a, expected):
+    """Hovering over a damping profile shows the values of the boundary."""
+    l_track = uniform_ballasted.l_track
+    bound = CFSPML(l_bound=L_BOUND, a=a)
+    ax = TrackSchematic(track=uniform_ballasted, bound=bound).plot(x_range=(0.0, l_track), damping=True)
+    ax.figure.canvas.draw()  # Background onto which the box is drawn
+    values = [f'a = {expected} 1/s', 'alpha = $10^{4}$ 1/s','m = 7', f'l_bound = {L_BOUND:g} m']
+    z = 2.95 + 0.25  # Above the top of the rail head, within the height of the profiles
+
+    hover(ax, L_BOUND / 2, z)
+    assert hover_lines(ax) == [f'PML left, 0 … {L_BOUND:g} m', *values]
+    hover(ax, l_track - L_BOUND / 2, z)
+    assert hover_lines(ax) == [f'PML right, {l_track - L_BOUND:.4g} … {l_track:.4g} m', *values]
+    hover(ax, l_track / 2, z)  # Between the boundary domains
+    assert hover_lines(ax) is None
 
 
-def test_damping_label_when_scrolling(uniform_ballasted):
-    """The boundary labels keep the damping values when the section is moved."""
-    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND)).plot(x_range=(3.0, 6.0),
-                                                                                     damping=True)
-    assert not [t for t in texts(ax) if t.startswith('PML')]
-    scroll(ax, 'up', times=50)  # To the track end
-    assert [t for t in texts(ax) if t.startswith('PML')] == [
-        f'PML ({L_BOUND:g} m)\n$\\sigma_\\mathrm{{max}}$ = $10^{{5}}$ 1/s, $m$ = 7']
+def test_no_damping_values_without_profiles(uniform_ballasted):
+    """Without damping profiles, hovering above the rail in a boundary domain shows nothing."""
+    ax = TrackSchematic(track=uniform_ballasted, bound=CFSPML(l_bound=L_BOUND)).plot(
+        x_range=(0.0, uniform_ballasted.l_track))
+    ax.figure.canvas.draw()
+    hover(ax, L_BOUND / 2, 2.95 + 0.25)
+    assert hover_lines(ax) is None
 
 
-@pytest.mark.parametrize('excit', [None, GaussianImpulse(x_excit=5.0)])
-def test_damping_profiles_below_labels(uniform_ballasted, excit):
-    """The boundary labels stay above the damping profiles in the figure; it is taller instead."""
+@pytest.mark.parametrize(('excit', 'taller'), [(None, True), (GaussianImpulse(x_excit=5.0), False)])
+def test_damping_profiles_below_labels(uniform_ballasted, excit, taller):
+    """The boundary labels (length only) stay above the damping profiles in the figure.
+
+    The figure is taller instead, unless the force arrow needs this space anyway.
+    """
     bound = CFSPML(l_bound=L_BOUND)
     plain = TrackSchematic(track=uniform_ballasted, excit=excit, bound=bound).plot(scroll=False)
     ax = TrackSchematic(track=uniform_ballasted, excit=excit, bound=bound).plot(scroll=False, damping=True)
     ax.figure.canvas.draw()
     top = ax.transData.transform((0, max(z.max() for _, z in damping_profiles(ax))))[1]
     labels = [t for t in ax.texts if t.get_text().startswith('PML')]
-    assert len(labels) == 2
+    assert [label.get_text() for label in labels] == [f'PML ({L_BOUND:g} m)'] * 2  # Without damping values
     for label in labels:
         extent = label.get_window_extent()
         assert extent.y0 > top
         assert extent.y1 <= ax.figure.bbox.y1
-    assert ax.figure.get_figheight() > plain.figure.get_figheight()
+    assert (ax.figure.get_figheight() > plain.figure.get_figheight()) == taller
 
 
 @pytest.mark.parametrize(('force_dir', 'expected'), [('vertical', '$F_z$'), ('lateral', '$F_y$')])
